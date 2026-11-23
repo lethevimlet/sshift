@@ -180,6 +180,18 @@ SSHIFT uses a priority-based configuration system. Config files are searched in 
 3. `config.json` `bind` setting
 4. Default: `0.0.0.0`
 
+### Secrets from a secret manager
+
+Bookmark passwords, private keys, passphrases and the speech/LLM keys can be
+`"$NAME"` references instead of values: resolved on the server right before
+connecting, never stored in `config.json` and never sent to the browser. Start
+sshift with those variables, e.g. through the
+[sm secret manager](https://github.com/lethevimlet/secret-manager)
+(`sm -c 'exec node …/sshift'` with only the needed secrets), or list your own
+variables in `SSHIFT_SECRET_VARS`. Without either, every value is used literally
+as before. See
+[Configuration → Secrets](docs/configuration.md#secrets-from-a-secret-manager-name-references).
+
 See [Configuration](docs/configuration.md) for details.
 
 ## 🔒 HTTPS on Local Network (PWA / "Not Secure" Warnings)

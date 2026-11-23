@@ -12,6 +12,10 @@ if (typeof util.isDate !== 'function') {
   util.isDate = (d) => d instanceof Date;
 }
 
+// Secrets injected by the sm secret manager: move them out of process.env into
+// memory before anything else runs, so no child process inherits them.
+require('./utils/secrets').captureSecretsFromEnv();
+
 // Load environment variables from .env files
 require('./utils/env-loader');
 

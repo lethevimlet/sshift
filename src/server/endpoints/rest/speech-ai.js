@@ -28,6 +28,7 @@ const {
   loadSpeechAiProfile,
   deleteSpeechAiProfile
 } = require('../../utils/config');
+const { resolveSecret } = require('../../utils/secrets');
 
 // Use the global fetch (Node 18+) for proxying. Fall back to undici/https for
 // ancient environments — but Node >=20 is the project floor, so global fetch
@@ -289,7 +290,7 @@ async function handleSttProxy(req, res) {
   const upstream = await fetch(url, {
     method: 'POST',
     headers: {
-      'Authorization': `Bearer ${cfg.sttAuthKey}`,
+      'Authorization': `Bearer ${resolveSecret(cfg.sttAuthKey)}`,
       'Content-Type': `multipart/form-data; boundary=${boundary}`
     },
     body,
@@ -323,7 +324,7 @@ async function handleWandProxy(req, res) {
   const upstream = await fetch(cfg.llmEndpoint, {
     method: 'POST',
     headers: {
-      'Authorization': `Bearer ${cfg.llmAuthKey}`,
+      'Authorization': `Bearer ${resolveSecret(cfg.llmAuthKey)}`,
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({

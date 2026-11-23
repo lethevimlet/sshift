@@ -1,5 +1,6 @@
 const { Client } = require('ssh2');
 const { convertKeyIfNeeded } = require('../utils/key-converter');
+const { resolveConnectionSecrets } = require('../utils/secrets');
 const { removeTab } = require('../utils/tab-manager');
 
 class SFTPManager {
@@ -10,6 +11,8 @@ class SFTPManager {
   }
 
   async connect(socket, options) {
+    // "$NAME" credentials (sm secret manager) are resolved here, server-side only.
+    options = resolveConnectionSecrets(options);
     // Pre-process private key (auto-convert PPK to OpenSSH format)
     if (options.privateKey && options.privateKey.length > 0) {
       try {

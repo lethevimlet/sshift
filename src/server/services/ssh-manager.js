@@ -9,6 +9,7 @@ const SYNC_SCROLLBACK_TIERS = [2000, 500, 100, 0];
 const { Unicode11Addon } = require('@xterm/addon-unicode11');
 const pluginManager = require('../plugins/plugin-manager');
 const { convertKeyIfNeeded } = require('../utils/key-converter');
+const { resolveConnectionSecrets } = require('../utils/secrets');
 const { removeTab } = require('../utils/tab-manager');
 
 class SSHManager {
@@ -27,6 +28,8 @@ class SSHManager {
   }
 
   async connect(socket, options) {
+    // "$NAME" credentials (sm secret manager) are resolved here, server-side only.
+    options = resolveConnectionSecrets(options);
     // Pre-process private key (auto-convert PPK to OpenSSH format)
     if (options.privateKey && options.privateKey.length > 0) {
       try {

@@ -433,6 +433,39 @@ See the [Configuration File](#configuration-file-configjson) table above. The fi
 
 ## Security Considerations
 
+### Secrets from a secret manager (`$NAME` references)
+
+Bookmark credentials (`password`, `privateKey`, `passphrase`) and the speech/LLM
+keys (`sttAuthKey`, `llmAuthKey`) can be **references** of the form `"$NAME"`
+instead of the value:
+
+```json
+{ "name": "server", "host": "10.0.0.5", "username": "root", "password": "$SERVER_ROOT_PASSWORD" }
+```
+
+A reference is resolved only on the server, right before the SSH/SFTP
+connection or the upstream request, from the environment variable `NAME`. So the
+value is never stored in `config.json` and never sent to the browser, which only
+sees `"$NAME"`. You can type a reference anywhere you'd type a password in the UI.
+
+The variables come from the environment sshift is started with, typically by
+the [sm secret manager](https://github.com/lethevimlet/secret-manager), with
+only the secrets sshift needs:
+
+```ini
+# systemd unit
+Environment=SM_AUTO_ENV=0
+Environment=SERVER_ROOT_PASSWORD={{secret:SERVER_ROOT_PASSWORD}}
+ExecStart=/usr/local/bin/sm -c 'exec node /path/to/sshift'
+```
+
+Only names declared as secrets are references: the variables sm lists in
+`__SM_SECRET_VARS`, or a space-separated `SSHIFT_SECRET_VARS` if you set the
+variables yourself. Any other value, including a real password that starts with
+`$`, is used literally, so nothing changes for setups without a secret manager.
+At startup sshift moves the declared variables out of its environment into
+memory, so nothing it starts inherits them.
+
 ### Sensitive Data
 
 **Never commit sensitive data to version control!**
