@@ -189,6 +189,35 @@ describe('issue #1', () => {
     expect(await picture() === before).toBe(true);
   }, 60000);
 
+  // Outside the page a Mac draws them bolder than the rest of the text.
+  testInChrome('glyphs drawn ahead in idle time look like all others', async () => {
+    await openPage({
+      before: (p) => p.evaluateOnNewDocument(() => {
+        // Idle time that always comes before the next frame.
+        window.requestIdleCallback = (callback) => {
+          queueMicrotask(() => queueMicrotask(() => callback({ timeRemaining: () => 50 })));
+          return 1;
+        };
+        window.__drawn = { inPage: 0, outside: 0 };
+        const fillText = CanvasRenderingContext2D.prototype.fillText;
+        CanvasRenderingContext2D.prototype.fillText = function (...args) {
+          window.__drawn[this.canvas.isConnected ? 'inPage' : 'outside']++;
+          return fillText.apply(this, args);
+        };
+      })
+    });
+    const drawn = () => page.evaluate(() => window.__drawn);
+    await openTab('one');
+    const { inPage, outside } = await drawn();
+    expect(outside).toBe(0);
+    expect(inPage).toBeGreaterThan(90);
+
+    await page.click('#increaseFontBtn');
+    await wait(500);
+    expect((await drawn()).outside).toBe(0);
+    expect((await drawn()).inPage).toBeGreaterThan(inPage + 90);
+  }, 60000);
+
   testInChrome('glyphs damaged in GPU memory are drawn again after waking up', async () => {
     await openPage({
       before: (p) => p.evaluateOnNewDocument(() => {

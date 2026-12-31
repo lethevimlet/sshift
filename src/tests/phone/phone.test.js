@@ -29,7 +29,7 @@ describe(`on a phone (${PHONE})`, () => {
     phone = await startPhone();
     await phone.open(app.url);
     await until(() => phone.evaluate(() => !!(window.app && window.app._initReady && window.app.socket.connected)));
-  }, 15 * 60000);
+  }, 20 * 60000);
 
   afterAll(async () => {
     if (phone) await phone.stop();

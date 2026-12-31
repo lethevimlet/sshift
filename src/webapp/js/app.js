@@ -1317,6 +1317,9 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
       // all that time. So listen on the canvas that WebGL draws on.
       const onLoss = () => this._handleWebGLContextLoss(session, webglAddon);
       webglAddon.onContextLoss(onLoss);
+      this._attachGlyphCanvas(session, webglAddon);
+      // Fires before the renderer uses the new atlas (font size, zoom).
+      webglAddon.onChangeTextureAtlas(() => queueMicrotask(() => this._attachGlyphCanvas(session, webglAddon)));
       session.webglCanvas = this._findWebGLCanvas(session.terminal);
       if (session.webglCanvas) {
         session.webglCanvas.addEventListener('webglcontextlost', onLoss, { once: true });
@@ -1355,6 +1358,17 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
   _findWebGLCanvas(terminal) {
     const canvases = terminal.element?.querySelectorAll?.('canvas') || [];
     return Array.from(canvases).find((canvas) => canvas.getContext('webgl2')) || null;
+  }
+
+  // xterm draws glyphs on a canvas that it puts in the page with the first
+  // frame, but draws ASCII ahead in idle time, which can come before that. On
+  // a Mac those letters then miss the page's font smoothing and stay bolder
+  // than the others. So put it in the page before any idle time.
+  _attachGlyphCanvas(session, webglAddon) {
+    const canvas = webglAddon._renderer?._charAtlas?._tmpCanvas;
+    if (!canvas || canvas.isConnected || !session.terminal.element) return;
+    canvas.style.display = 'none';
+    session.terminal.element.append(canvas);
   }
 
   // Dispose the WebGL renderer; xterm then draws with its DOM renderer. The

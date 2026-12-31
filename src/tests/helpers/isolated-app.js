@@ -139,4 +139,4 @@ async function startIsolatedApp({ config = {}, withBrowser = true } = {}) {
   return { url, ssh, browser, home, downloads, stop, log: () => log };
 }
 
-module.exports = { startIsolatedApp, BROWSER };
+module.exports = { startIsolatedApp, freePort, BROWSER };
