@@ -97,7 +97,7 @@ All CI workflows enforce both supply chain policies:
   - Installs dependencies with `sfw pnpm install --frozen-lockfile` (Socket scanning + time gate)
   - Publishes to npm with provenance
 
-Both workflows use the `socketdev/action@v1` GitHub Action to install `sfw` on the runner.
+Both workflows use the `socketdev/action@v1` GitHub Action to install `sfw` on the runner. The end-to-end job uses `v1.4.0` instead: on Windows, `v1` installs `sfw` without `.exe` and `sfw pnpm install` then silently does nothing.
 
 ## Config Files
 

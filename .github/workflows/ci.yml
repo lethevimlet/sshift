@@ -142,10 +142,13 @@ jobs:
           node-version: '20'
           cache: pnpm
 
+      # Not v1: on Windows it saves the program as `sfw` without .exe, and
+      # PowerShell then skips `sfw pnpm install` without an error.
       - name: Setup Socket Firewall
-        uses: socketdev/action@v1
+        uses: socketdev/action@v1.4.0
         with:
           mode: firewall
+          shims: false # the install below calls sfw itself
 
       - name: Install dependencies
         run: sfw pnpm install --frozen-lockfile
