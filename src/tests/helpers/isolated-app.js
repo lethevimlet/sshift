@@ -1,0 +1,99 @@
+/**
+ * Starts the real app for browser tests, isolated from every other instance.
+ *
+ * It runs a copy of the released files from a temporary folder, with its own
+ * HOME, data folder and free port, in dev mode. A copy, because a config in
+ * `<package>/.env/` wins over SSHIFT_DATA_DIR: in a developer's checkout the
+ * tests would otherwise use their settings and bookmarks.
+ */
+const fs = require('fs');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+const https = require('https');
+const { spawn, execFileSync } = require('child_process');
+const puppeteer = require('puppeteer');
+const { startFakeSshServer } = require('./fake-ssh-server');
+
+const ROOT = path.join(__dirname, '..', '..', '..');
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+function answers(url) {
+  return new Promise((resolve) => {
+    const req = https.get(url, { rejectUnauthorized: false }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on('error', () => resolve(false));
+    req.setTimeout(2000, () => req.destroy());
+  });
+}
+
+async function startIsolatedApp({ config = {} } = {}) {
+  const ssh = await startFakeSshServer();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sshift-e2e-'));
+  const appDir = path.join(home, 'app');
+  const dataDir = path.join(home, 'data');
+  fs.mkdirSync(path.join(dataDir, '.env'), { recursive: true });
+  for (const entry of ['sshift', 'package.json', 'src/server', 'src/webapp', 'plugins']) {
+    fs.cpSync(path.join(ROOT, entry), path.join(appDir, entry), { recursive: true });
+  }
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(appDir, 'node_modules'), 'dir');
+
+  const port = await freePort();
+  fs.writeFileSync(path.join(dataDir, '.env', 'config.json'), JSON.stringify({
+    port, devPort: port, bind: '127.0.0.1', enableHttps: true, sticky: true,
+    plugins: [], bookmarks: [], folders: [], ...config
+  }));
+  const env = { ...process.env, HOME: home, SSHIFT_DATA_DIR: dataDir, PORT: String(port), BIND: '127.0.0.1' };
+  const cli = path.join(appDir, 'sshift');
+
+  let log = '';
+  const child = spawn(process.execPath, [cli, '--dev', '--port', String(port)], { cwd: appDir, env });
+  child.stdout.on('data', (data) => { log += data; });
+  child.stderr.on('data', (data) => { log += data; });
+  let browser = null;
+
+  const stop = async () => {
+    if (browser) await browser.close().catch(() => {});
+    try {
+      execFileSync(process.execPath, [cli, '--dev', '--stop'], { cwd: appDir, env, stdio: 'ignore' });
+    } finally {
+      await ssh.stop();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  };
+
+  const url = `https://localhost:${port}`;
+  try {
+    const deadline = Date.now() + 30000;
+    while (!await answers(url)) {
+      if (child.exitCode !== null || Date.now() > deadline) throw new Error(`sshift did not start:\n${log}`);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    browser = await puppeteer.launch({
+      headless: true,
+      args: [
+        '--no-sandbox', '--disable-setuid-sandbox', '--ignore-certificate-errors',
+        // WebGL in software, so the terminals use the renderer users have.
+        '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'
+      ]
+    });
+  } catch (err) {
+    await stop();
+    throw err;
+  }
+  return { url, ssh, browser, stop, log: () => log };
+}
+
+module.exports = { startIsolatedApp };
