@@ -386,6 +386,13 @@ describe('issue #1', () => {
     const after = await locate('word75');
     expect({ selected: selected.trim(), keyboardOpen: keyboard.open, moved: after && Math.round(after.y - word.y) })
       .toEqual({ selected: 'word75', keyboardOpen: true, moved: 0 });
+
+    // The Copy/Paste menu belongs to its tab and doesn't stay over another one.
+    const menus = () => page.evaluate(() =>
+      [...document.querySelectorAll('.mobile-context-menu')].filter((menu) => menu.offsetWidth).length);
+    expect(await menus()).toBe(1);
+    await openTab('two');
+    expect(await menus()).toBe(0);
   }, 60000);
 
   test('a bookmark can be cloned when only the socket still reaches the server', async () => {

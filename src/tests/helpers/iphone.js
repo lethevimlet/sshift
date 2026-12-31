@@ -143,7 +143,10 @@ function catchNextTouch() {
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.type === 'touchstart') window.__caught = { x: event.touches[0].clientX, y: event.touches[0].clientY };
-    if (event.type === 'touchend' || event.type === 'touchcancel') window.__stopCatching();
+    if (event.type === 'touchend' || event.type === 'touchcancel') {
+      if (window.__caught) window.__caught.lifted = true;
+      window.__stopCatching();
+    }
   };
   if (window.__stopCatching) window.__stopCatching();
   window.__stopCatching = () => names.forEach((name) => window.removeEventListener(name, see, true));
@@ -214,11 +217,15 @@ async function startIphone() {
 
   const evaluate = (fn, ...args) => driver.executeScript(fn, ...args);
 
-  const finger = (from, hold, to) => {
+  // Up to iOS 26.5 a finger only leaves the screen with the first command after
+  // the one that lifts it (https://bugs.webkit.org/show_bug.cgi?id=319610), so
+  // every tap became a long press. A move to where it already is does nothing else.
+  const finger = async (from, hold, to) => {
     const move = ({ x, y }, duration) => ({ type: 'pointerMove', origin: 'viewport', x: Math.round(x), y: Math.round(y), duration });
-    return driver.actions({ async: true }).insert(new Pointer('finger', Pointer.Type.TOUCH),
-      move(from, 0), { type: 'pointerDown', button: 0 }, { type: 'pause', duration: hold },
-      ...(to ? [move(to, 500)] : []), { type: 'pointerUp', button: 0 }).perform();
+    const perform = (...actions) => driver.actions({ async: true }).insert(new Pointer('finger', Pointer.Type.TOUCH), ...actions).perform();
+    await perform(move(from, 0), { type: 'pointerDown', button: 0 }, { type: 'pause', duration: hold },
+      ...(to ? [move(to, 500)] : []), { type: 'pointerUp', button: 0 });
+    await perform(move(to || from, 0));
   };
 
   // safaridriver's positions are not always those of the page: Safari draws the
@@ -236,10 +243,11 @@ async function startIphone() {
       // Not always the same spot, something of Safari may cover it.
       const at = { x: Math.round(view.width / 2), y: Math.round(view.height * [0.5, 0.3, 0.7][tries % 3]) };
       await evaluate(catchNextTouch);
-      await finger(at, 60);
+      await finger(at, 0);
       await wait(1000); // also keeps the next touch from being a double tap
       const seen = await evaluate(() => { window.__stopCatching(); return window.__caught; });
       if (seen) {
+        if (!seen.lifted) throw new Error('The finger stays on the screen');
         aimed = { view: JSON.stringify(view), x: at.x - seen.x, y: at.y - seen.y };
         return;
       }
@@ -260,7 +268,7 @@ async function startIphone() {
     takeErrors: () => evaluate(() => window.__errors.splice(0)),
     // A finger on the screen, at a position in the page. It can stay for
     // `hold` milliseconds and then move to `to`.
-    async touch(from, { hold = 60, to } = {}) {
+    async touch(from, { hold = 0, to } = {}) {
       await aim();
       const onScreen = ({ x, y }) => ({ x: x + aimed.x, y: y + aimed.y });
       await finger(onScreen(from), hold, to && onScreen(to));

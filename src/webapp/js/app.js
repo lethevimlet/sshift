@@ -11033,6 +11033,12 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
       this.notifyTabSeen(previousSessionId);
     }
 
+    // The Copy/Paste menu of a phone selection is not inside the terminal, so
+    // it would stay on screen over the other tab. The selection goes with it:
+    // the screen sync on coming back would drop it anyway.
+    const { mobileHandler } = (previousSessionId !== sessionId && this.sessions.get(previousSessionId)) || {};
+    if (mobileHandler && mobileHandler.selection.active) mobileHandler.clearSelection();
+
     // Update per-panel active session
     this.activeSessionsByPanel.set(panelId, sessionId);
     

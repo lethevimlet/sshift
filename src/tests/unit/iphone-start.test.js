@@ -1,7 +1,8 @@
 /**
  * How the iPhone tests start Safari, with stand-ins for Apple's programs, so
  * that it can be checked without a Mac: a busy computer, a Safari that does not
- * start in time and a safaridriver that ends must not fail the tests.
+ * start in time and a safaridriver that ends must not fail the tests. And how
+ * they touch the screen, with the mistake that iOS 26.5 makes.
  */
 const fs = require('fs');
 const os = require('os');
@@ -18,6 +19,22 @@ const PROGRAMS = {
   pgrep: 'process.exit(1);', // the Simulator app is not open
   pkill: '',
   safaridriver: `
+    // As in iOS 26.5: lifting the finger only works with the next command.
+    let finger = null;
+    const touch = (actions) => actions.forEach(({ type, x, y }) => {
+      if (type === 'pointerMove') {
+        if (finger && finger.up) { note('finger up'); finger.held = false; }
+        finger = { x, y, held: !!finger && finger.held };
+      }
+      if (type === 'pointerDown') { note('finger down ' + finger.x + ',' + finger.y); finger.held = true; }
+      if (type === 'pointerUp') finger.up = true;
+    });
+    // What the page answers to the scripts of iphone.js.
+    const run = (script) => {
+      if (script.includes('return window.__caught')) return { x: finger.x, y: finger.y - 10, lifted: !finger.held };
+      if (script.includes('window.scrollY')) return { width: 400, height: 700, offsetTop: 0, scrolled: 0 };
+      return 700;
+    };
     const tries = () => fs.readFileSync(calls, 'utf8').split('session').length - 1;
     require('http').createServer((req, res) => {
       const answer = (status, value) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify({ value })); };
@@ -28,7 +45,14 @@ const PROGRAMS = {
         return answer(200, { sessionId: 'S', capabilities: {} });
       }
       if (req.url === '/session/S/window/handles') return answer(200, ['old tab', 'page']);
-      answer(200, req.url === '/session/S/window' && req.method === 'GET' ? 'page' : null);
+      if (req.url === '/session/S/window' && req.method === 'GET') return answer(200, 'page');
+      let body = '';
+      req.on('data', (data) => { body += data; });
+      req.on('end', () => {
+        const { actions, script } = JSON.parse(body || '{}');
+        if (actions && req.url.endsWith('/actions')) touch(actions[0].actions);
+        answer(200, script ? run(script) : null);
+      });
     }).listen(Number(args[1]), '127.0.0.1');`
 };
 
@@ -57,6 +81,8 @@ ${code}`, { mode: 0o755 });
     };
     require(${JSON.stringify(require.resolve('../helpers/iphone'))}).startIphone().then(async (phone) => {
       const tabs = await phone.openedTabs();
+      await phone.open('http://localhost/');
+      await phone.touch({ x: 30, y: 40 });
       await phone.stop();
       console.log(JSON.stringify(tabs));
       process.exit(0);
@@ -81,6 +107,10 @@ ${code}`, { mode: 0o755 });
     expect(steps.filter((step) => again.includes(step)))
       .toEqual(['safaridriver', 'terminate', 'safaridriver', 'terminate', 'safaridriver']);
     expect(fs.readFileSync(calls, 'utf8')).toMatch(/load\nload\n/); // it waited for the high load to end
+    // The first one finds out that the page is 10 pixels lower than it says.
+    // Each finger is lifted again before the phone does anything else.
+    expect(fs.readFileSync(calls, 'utf8').split('\n').filter((line) => line.startsWith('finger')))
+      .toEqual(['finger down 200,350', 'finger up', 'finger down 30,50', 'finger up']);
     expect(JSON.parse(stdout)).toEqual([]); // a tab from before is not one that the page opened
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });

@@ -175,6 +175,9 @@ WebGL tests (headless Firefox has no WebGL without a graphics driver).
 - `E2E_ARTIFACTS=<folder>` keeps a screenshot of each test. For the iPhone also
   the logs of safaridriver, and which touches and clicks reached the page
   (`*.events.txt`)
+- Up to iOS 26.5 safaridriver leaves the finger on the screen until its next
+  command ([WebKit bug 319610](https://bugs.webkit.org/show_bug.cgi?id=319610)),
+  which made every tap a long press. `helpers/iphone.js` sends that command
 - The letters in the terminal look broken or are missing in the emulator's
   screenshots. That is its software graphics driver (it changes with
   `hw.gpu.mode`), so these tests can't judge how text is drawn
