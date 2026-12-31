@@ -168,7 +168,10 @@ WebGL tests (headless Firefox has no WebGL without a graphics driver).
   uses its own phone and adb server and removes them again
 - `npm run test:all iphone` needs macOS with Xcode. Run
   `sudo safaridriver --enable` once, and turn off I/O > Keyboard > Connect
-  Hardware Keyboard in the Simulator, for the newest iPhone in its list
+  Hardware Keyboard in the Simulator, for the newest iPhone in its list. A new
+  simulator keeps a small computer busy for minutes, and Safari can't be driven
+  until that is over, so the tests wait for it. When Safari still doesn't start,
+  `E2E_ARTIFACTS` also gets what the phone showed and logged (`safari-start-*`)
 - `E2E_ARTIFACTS=<folder>` keeps a screenshot of each test. For the iPhone also
   the logs of safaridriver, and which touches and clicks reached the page
   (`*.events.txt`)

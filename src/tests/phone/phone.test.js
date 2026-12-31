@@ -36,7 +36,7 @@ describe(`on a phone (${PHONE})`, () => {
     // Also here, as the first one can take over a minute on a busy computer.
     await keepScreenshot('the page');
     await until(() => phone.evaluate(() => !!(window.app && window.app._initReady && window.app.socket.connected)));
-  }, 20 * 60000);
+  }, 40 * 60000); // a new simulator on a small computer is slow
 
   afterAll(async () => {
     if (phone) await phone.stop();

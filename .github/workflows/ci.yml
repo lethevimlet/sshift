@@ -99,7 +99,7 @@ jobs:
   iphone:
     name: Tests (iPhone simulator, Safari)
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 60 # usually 15, a new simulator can be very slow
     env:
       E2E_ARTIFACTS: phone-artifacts
     steps:

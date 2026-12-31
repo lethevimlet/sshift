@@ -12,12 +12,13 @@ const os = require('os');
 const path = require('path');
 const { promisify } = require('util');
 const { spawn, ...childProcess } = require('child_process');
-const { Builder, Capabilities, error } = require('selenium-webdriver');
+const { Builder, Capabilities } = require('selenium-webdriver');
 const { Pointer } = require('selenium-webdriver/lib/input');
 const { freePort } = require('./isolated-app');
 
 const execFile = promisify(childProcess.execFile);
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const say = (text) => process.stderr.write(`[iphone] ${text}\n`); // Jest hides console.warn with --silent
 const simctl = async (args, options) => (await execFile('xcrun', ['simctl', ...args], { maxBuffer: 1 << 26, ...options })).stdout;
 
 // An iPhone with the newest iOS there is.
@@ -64,20 +65,26 @@ async function startSafaridriver() {
   }
 }
 
-// The first start of Safari in a new simulator can take longer than safaridriver
-// waits for it ("timed out while connecting to a Safari instance").
-async function startSafari(url, udid) {
+// A new simulator keeps a small computer busy for minutes after it says that it
+// has booted. Until then Safari starts too slowly, and a tap can take so long
+// that it counts as a long press.
+async function waitUntilCalm(deadline) {
+  const most = 20 * os.cpus().length;
+  const start = Date.now();
+  while (os.loadavg()[0] > most && Date.now() < deadline) await wait(5000);
+  say(`Load ${Math.round(os.loadavg()[0])} after ${Math.round((Date.now() - start) / 1000)} s of waiting`);
+}
+
+// One try. safaridriver itself gives up after 30 seconds, but sometimes never answers.
+async function openSession(safaridriver, udid) {
   const capabilities = new Capabilities({
     browserName: 'safari', platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceUDID': udid
   });
-  for (let tries = 1; ; tries++) {
-    try {
-      return await new Builder().usingServer(url).withCapabilities(capabilities).build();
-    } catch (err) {
-      if (tries === 3 || !(err instanceof error.SessionNotCreatedError)) throw err;
-      console.warn('Safari did not start:', err.message);
-      await wait(5000);
-    }
+  const timer = setTimeout(safaridriver.stop, 2 * 60000); // ends the request too
+  try {
+    return await new Builder().usingServer(safaridriver.url).withCapabilities(capabilities).build();
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -89,6 +96,18 @@ function saveDriverLogs(since) {
     recursive: true,
     filter: (file) => fs.statSync(file).isDirectory() || fs.statSync(file).mtimeMs >= since
   });
+}
+
+// What the phone shows and what Safari logged when it did not start.
+async function saveStartProblem(udid, name) {
+  const folder = process.env.E2E_ARTIFACTS && path.resolve(process.env.E2E_ARTIFACTS);
+  if (!folder) return;
+  fs.mkdirSync(folder, { recursive: true });
+  const limit = { timeout: 60000 };
+  await simctl(['io', udid, 'screenshot', path.join(folder, `${name}.png`)], limit).catch(() => {});
+  const log = await simctl(['spawn', udid, 'log', 'show', '--last', '2m', '--style', 'compact',
+    '--predicate', 'process == "MobileSafari" OR process == "webinspectord"'], limit).catch(String);
+  fs.writeFileSync(path.join(folder, `${name}.log`), log);
 }
 
 // Runs in the page. Keeps the errors, and which touches and clicks arrived, so
@@ -135,9 +154,12 @@ async function startIphone() {
   const since = Date.now();
   const device = await findSimulator();
   const wasRunning = device.state === 'Booted';
+  const simulatorWasOpen = await execFile('pgrep', ['-x', 'Simulator']).then(() => true, () => false);
+  const calmBy = since + 15 * 60000; // then try anyway
   let safaridriver = null;
   let driver = null;
   let page = null; // window handle
+  let otherTabs = []; // that were there before the page
   let fullHeight = 0; // of the page without a keyboard
 
   const stop = async () => {
@@ -145,7 +167,34 @@ async function startIphone() {
     if (safaridriver) safaridriver.stop();
     saveDriverLogs(since);
     if (!wasRunning) await simctl(['shutdown', device.udid]).catch(() => {});
+    if (!simulatorWasOpen) await execFile('pkill', ['-x', 'Simulator']).catch(() => {});
   };
+
+  // safaridriver would open both itself, but waits only 30 seconds for them.
+  // An error isn't the end: the session then starts what is missing.
+  const launchSafari = async () => {
+    await execFile('open', ['-g', '-a', 'Simulator', '--args', '-CurrentDeviceUDID', device.udid]).catch((err) => say(err.message));
+    await simctl(['launch', device.udid, 'com.apple.mobilesafari'], { timeout: 2 * 60000 }).catch((err) => say(err.message));
+  };
+
+  // A failed try can leave safaridriver or Safari in a bad state, so each one starts both again.
+  async function startSafari() {
+    for (let tries = 1; ; tries++) {
+      try {
+        if (!safaridriver) safaridriver = await startSafaridriver();
+        return await openSession(safaridriver, device.udid);
+      } catch (err) {
+        say(`Safari did not start (${tries}): ${err.message}`);
+        await saveStartProblem(device.udid, `safari-start-${tries}`);
+        if (tries === 6) throw err;
+        if (safaridriver) safaridriver.stop();
+        safaridriver = null;
+        await simctl(['terminate', device.udid, 'com.apple.mobilesafari'], { timeout: 60000 }).catch(() => {});
+        await launchSafari();
+        await waitUntilCalm(calmBy);
+      }
+    }
+  }
 
   try {
     // Before the simulator, which keeps the computer busy while it boots.
@@ -153,8 +202,11 @@ async function startIphone() {
     await simctl(['bootstatus', device.udid, '-b'], { timeout: 10 * 60000 });
     // On a new phone an introduction covers the keyboard the first time.
     await simctl(['spawn', device.udid, 'defaults', 'write', 'com.apple.keyboard.preferences', 'DidShowContinuousPathIntroduction', '-int', '1']);
-    driver = await startSafari(safaridriver.url, device.udid);
+    await launchSafari();
+    await waitUntilCalm(calmBy);
+    driver = await startSafari();
     page = await driver.getWindowHandle();
+    otherTabs = (await driver.getAllWindowHandles()).filter((tab) => tab !== page);
   } catch (err) {
     await stop();
     throw err;
@@ -223,7 +275,7 @@ async function startIphone() {
     async openedTabs() {
       const urls = [];
       for (const tab of await driver.getAllWindowHandles()) {
-        if (tab === page) continue;
+        if (tab === page || otherTabs.includes(tab)) continue;
         await driver.switchTo().window(tab);
         let url = '';
         for (let tries = 0; tries < 20 && /^(about:blank)?$/.test(url || ''); tries++) {
