@@ -114,6 +114,46 @@ describe('xterm focus capture', () => {
   });
 });
 
+// Seen on a real Android system (src/tests/phone): on a long press Chrome takes
+// the focus from the field and fires contextmenu right after it.
+describe('long press while typing', () => {
+  function longPress({ keyboardHidden }) {
+    const document = { activeElement: null };
+    const h = makeHandler(document, fakeTerminal());
+    h.config = { longPressDelay: 500, doubleTapDelay: 300 };
+    h._screenToTerminalCoords = () => null;
+    h._attachTextareaFocusListeners();
+    h.hiddenTextarea.value = h._sentValue = 'ls -la';
+    h.hiddenTextarea.focus();
+    h.hiddenTextarea.setSelectionRange(6, 6);
+    h._keyboardProbablyHidden = () => keyboardHidden;
+    h._pendingTrackingReset = true;
+    jest.useFakeTimers();
+    try {
+      h._handleTouchStart({ touches: [{ clientX: 5, clientY: 5 }], preventDefault() {} });
+      h.hiddenTextarea.blur();
+      const event = { clientX: 5, clientY: 5, preventDefault() {}, stopPropagation: jest.fn() };
+      h._handleContextMenu(event);
+      return { h, document, event };
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+
+  test('the field gets the focus back as the keyboard last saw it', () => {
+    const { h, document, event } = longPress({ keyboardHidden: false });
+    expect(document.activeElement).toBe(h.hiddenTextarea);
+    expect(h.hiddenTextarea).toMatchObject({ value: 'ls -la', selectionStart: 6 });
+    // xterm would focus its own field on this event.
+    expect(event.stopPropagation).toHaveBeenCalled();
+  });
+
+  test('a keyboard that was closed is not opened', () => {
+    const { document } = longPress({ keyboardHidden: true });
+    expect(document.activeElement).toBeNull();
+  });
+});
+
 describe('physical keyboard special keys on the hidden textarea', () => {
   let h;
   beforeEach(() => {

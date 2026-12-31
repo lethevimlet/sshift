@@ -43,7 +43,8 @@ This starts a server with its own HOME, data folder and free port, runs every
 suite against it (the end-to-end tests in Chrome and in Firefox) and stops it
 again, also when a test fails. It never touches an installed sshift or your
 settings. `npm run test:all app chrome` runs only a part of it: `app` (unit,
-integration and browser tests), `chrome` or `firefox` (end-to-end tests).
+integration and browser tests), `chrome` or `firefox` (end-to-end tests),
+`android` or `iphone` (see [Phone tests](#phone-tests-testsphone)).
 
 ### Important: Test Requirements
 
@@ -150,11 +151,48 @@ npm run test:browser
 |----------|--------------------|
 | Linux, Chrome and Firefox | `npm run test:all` and GitHub Actions |
 | macOS and Windows, Chrome | GitHub Actions: `npm run test:all app chrome` |
-| Android | Only as a phone emulated in Chrome, with a simulated keyboard |
-| iPhone (Safari) | Not tested |
+| Android, Chrome | `npm run test:all` on Linux with KVM: an Android emulator |
+| iPhone, Safari | GitHub Actions: `npm run test:all iphone` in Apple's simulator |
+| Physical phones | [By hand](#check-on-a-physical-phone) |
 
 Firefox skips the phone tests (Puppeteer can't emulate one in it) and the
 WebGL tests (headless Firefox has no WebGL without a graphics driver).
+
+### Phone Tests (`tests/phone/`)
+
+- Links and text selection in the phone's own browser, with real touches and the
+  real on-screen keyboard. The emulated phone in the end-to-end tests has
+  neither: it missed that Chrome on Android closes the keyboard on a long press
+- `npm run test:all android` downloads the Android emulator once (2 GB, to
+  `~/Android/Sdk` or `$ANDROID_HOME`) and needs about 3 GB of free memory. It
+  uses its own phone and adb server and removes them again
+- `npm run test:all iphone` needs macOS with Xcode. Run
+  `sudo safaridriver --enable` once, and turn off I/O > Keyboard > Connect
+  Hardware Keyboard in the Simulator
+- `E2E_ARTIFACTS=<folder>` keeps a screenshot of each test
+- The letters in the terminal look broken or are missing in the emulator's
+  screenshots. That is its software graphics driver (it changes with
+  `hw.gpu.mode`), so these tests can't judge how text is drawn
+
+#### Check on a physical phone
+
+An emulator and a simulator run the real system and browser, but not the
+phone's own keyboard app, graphics chip or a real finger. Before a release that
+changes touch, keyboard or terminal drawing, do this on an Android phone with
+Chrome and on an iPhone with Safari:
+
+1. Open an SSH tab, run `seq 1 200` and tap the terminal: the keyboard opens and
+   the text is sharp.
+2. Long-press a number: it is selected, the keyboard stays open and the text
+   doesn't move.
+3. Drag a handle over more lines and tap **Copy**: again nothing moves. Paste it
+   somewhere else.
+4. Tap the terminal and type a few words, also with suggestions: nothing is
+   repeated.
+5. Close the keyboard and long-press again: it stays closed.
+6. Run `echo https://example.com` and tap the address: it opens in a new tab.
+7. Run `printf '\e]8;;https://example.com\e\\named link\e]8;;\e\\\n'` and tap the
+   text: it opens without a warning.
 
 ### Errors in the page
 
@@ -184,6 +222,8 @@ The integration and browser tests log in to the OpenSSH container in
 - `tests/helpers/test-utils.js` - Test utilities and helpers
 - `tests/helpers/isolated-app.js` - Isolated copy of the app for end-to-end tests
 - `tests/helpers/page-errors.js` - Fails a test on errors in its pages
+- `tests/helpers/android-phone.js`, `android-emulator.js` - Chrome on an Android emulator
+- `tests/helpers/iphone.js` - Safari in the iPhone simulator
 - `tests/run-all.js` - Runs every suite (`npm run test:all`)
 - `tests/setup.js` - Jest setup configuration
 

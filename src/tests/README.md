@@ -13,6 +13,8 @@ src/tests/
 │   ├── test-utils.js         # Socket.IO client + waitForEvent helpers
 │   ├── isolated-app.js       # Isolated copy of the app for end-to-end tests
 │   ├── fake-ssh-server.js    # SSH + SFTP server (fake-sftp.js) without Docker
+│   ├── android-phone.js      # Chrome on an Android emulator (android-emulator.js)
+│   ├── iphone.js             # Safari in the iPhone simulator
 │   └── page-errors.js        # Fails a test on errors in its pages
 ├── unit/                     # Pure-logic tests (no server, no SSH)
 │   ├── alternate-buffer.test.js     # xterm.js headless buffer / serialization
@@ -34,6 +36,7 @@ src/tests/
 │   ├── sticky-keepalive.test.js
 │   ├── grace-period.test.js
 │   └── bookmark-sync.test.js
+├── phone/                    # Links and selection on an Android emulator / iPhone simulator
 └── browser/                  # Puppeteer E2E tests
     ├── ui.test.js
     ├── settings-modal.test.js

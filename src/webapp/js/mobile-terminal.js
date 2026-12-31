@@ -100,6 +100,10 @@ class MobileTerminalHandler {
     // Set to true before intentionally blurring the textarea (e.g., collapseKeyboard)
     // so the blur handler knows not to auto-refocus
     this._intentionalBlur = false;
+    // The keyboard was open when the finger came down (long press, see
+    // _returnFocusAfterLongPress)
+    this._typingAtTouchStart = false;
+    this._returningFocus = false;
     // True while the keyboard is collapsed (textarea blurred + readonly).
     // Lets _collapseKeyboard early-out: it runs on EVERY touchstart, and
     // repeatedly blurring/re-adding readonly needlessly tears down the
@@ -225,6 +229,9 @@ class MobileTerminalHandler {
       return;
     }
     
+    // Turns off the browser's own text selection (style.css)
+    this.container.classList.add('touch-selection');
+
     // Create UI elements
     this._createSelectionOverlay();
     this._createSelectionHandles();
@@ -795,6 +802,7 @@ class MobileTerminalHandler {
     // Prevent focus when in selection mode or when selection is active
     this.hiddenTextarea.addEventListener('focus', (e) => {
       this._trace('focus', {});
+      if (this._returningFocus) return;
       if (this.touchState.isSelecting || this.selection.active) {
         e.preventDefault();
         this._intentionalBlur = true;
@@ -822,15 +830,36 @@ class MobileTerminalHandler {
   /**
    * blur on the hidden textarea: the IME session is gone, so a reset that
    * had to wait for the field to lose focus (see _resetInputTracking) is
-   * applied now — except during the blur/focus pair of _reshowKeyboard,
-   * which must keep the field exactly as the IME last saw it.
+   * applied now — except during the blur/focus pairs of _reshowKeyboard and
+   * of a long press (_returnFocusAfterLongPress), which must keep the field
+   * exactly as the IME last saw it.
    * @private
    */
   _onTextareaBlur() {
     this._trace('blur', { reshow: this._suppressBlurReset });
     this._isComposing = false;
-    if (this._pendingTrackingReset && !this._suppressBlurReset) {
+    if (this._pendingTrackingReset && !this._suppressBlurReset && !this._typingAtTouchStart) {
       this._resetInputTracking();
+    }
+  }
+
+  /**
+   * Chrome takes the focus from the input field on every long press, just
+   * before it fires contextmenu, and Android then closes the keyboard: the
+   * page grows and the text moves away from the selection. Giving the focus
+   * back at once keeps the keyboard open. One that was closed when the finger
+   * came down stays closed.
+   * @private
+   */
+  _returnFocusAfterLongPress() {
+    if (!this._typingAtTouchStart || !this.hiddenTextarea || this._isTextareaFocused()) return;
+    const { selectionStart, selectionEnd } = this.hiddenTextarea;
+    this._returningFocus = true;
+    try {
+      this.hiddenTextarea.focus({ preventScroll: true });
+      this.hiddenTextarea.setSelectionRange(selectionStart, selectionEnd);
+    } finally {
+      this._returningFocus = false;
     }
   }
 
@@ -1067,8 +1096,9 @@ class MobileTerminalHandler {
     this.container.addEventListener('touchend', this._boundHandleTouchEnd, { passive: false });
     this.container.addEventListener('touchcancel', this._boundHandleTouchEnd, { passive: false });
     
-    // Context menu (right-click on desktop)
-    this.container.addEventListener('contextmenu', this._boundHandleContextMenu);
+    // Context menu (long press). Capturing, to come before xterm, which would
+    // focus its own field on this event and so close the keyboard.
+    this.container.addEventListener('contextmenu', this._boundHandleContextMenu, true);
     
     // Viewport management
     window.addEventListener('resize', this._boundHandleResize);
@@ -1176,7 +1206,8 @@ class MobileTerminalHandler {
       this.container.removeEventListener('touchmove', this._boundHandleTouchMove);
       this.container.removeEventListener('touchend', this._boundHandleTouchEnd);
       this.container.removeEventListener('touchcancel', this._boundHandleTouchEnd);
-      this.container.removeEventListener('contextmenu', this._boundHandleContextMenu);
+      this.container.removeEventListener('contextmenu', this._boundHandleContextMenu, true);
+      this.container.classList.remove('touch-selection');
     }
     
     window.removeEventListener('resize', this._boundHandleResize);
@@ -1245,6 +1276,8 @@ class MobileTerminalHandler {
   _handleTouchStart(e) {
     // Ignore if not on mobile or if dragging a handle
     if (!this.app.isMobile || this.touchState.isDragging) return;
+
+    this._typingAtTouchStart = this._isTextareaFocused() && !this._keyboardProbablyHidden();
 
     // A second finger (pinch zoom) is never a tap, double tap or long press.
     if (e.touches && e.touches.length > 1) {
@@ -1360,6 +1393,7 @@ class MobileTerminalHandler {
 
     // Pinch: wait for the last finger, and never treat it as a tap.
     if (e && e.touches && e.touches.length > 0) return;
+    this._typingAtTouchStart = false;
     if (this.touchState.multiTouch) {
       this.touchState.multiTouch = false;
       this.touchState.isSelecting = false;
@@ -2390,6 +2424,8 @@ class MobileTerminalHandler {
     if (!this.app.isMobile) return;
     
     e.preventDefault();
+    e.stopPropagation();
+    this._returnFocusAfterLongPress();
     
     const coords = this._screenToTerminalCoords(e.clientX, e.clientY);
     if (coords) {
