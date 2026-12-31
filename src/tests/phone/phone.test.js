@@ -27,7 +27,14 @@ describe(`on a phone (${PHONE})`, () => {
     // Safari can't be told to accept the certificate of the test server.
     app = await startIsolatedApp({ withBrowser: false, config: { enableHttps: PHONE !== 'iphone' } });
     phone = await startPhone();
-    await phone.open(app.url);
+    try {
+      await phone.open(app.url);
+    } catch (err) {
+      await keepScreenshot('the page does not open').catch(() => {});
+      throw err;
+    }
+    // Also here, as the first one can take over a minute on a busy computer.
+    await keepScreenshot('the page');
     await until(() => phone.evaluate(() => !!(window.app && window.app._initReady && window.app.socket.connected)));
   }, 20 * 60000);
 
@@ -53,14 +60,19 @@ describe(`on a phone (${PHONE})`, () => {
 
   afterEach(async () => {
     if (!phone) return; // it did not start
-    const folder = process.env.E2E_ARTIFACTS;
-    if (folder) {
-      fs.mkdirSync(folder, { recursive: true });
-      const name = expect.getState().currentTestName.replace(/[^\w-]+/g, '-');
-      fs.writeFileSync(path.join(folder, `${name}.png`), await phone.screenshot());
-    }
+    await keepScreenshot(expect.getState().currentTestName);
     expect(await phone.takeErrors()).toEqual([]);
-  }, 60000);
+  }, 180000);
+
+  // With what the page noticed of the touches, where the phone can tell.
+  async function keepScreenshot(title) {
+    const folder = process.env.E2E_ARTIFACTS;
+    if (!folder) return;
+    fs.mkdirSync(folder, { recursive: true });
+    const file = path.join(folder, title.replace(/[^\w-]+/g, '-'));
+    fs.writeFileSync(`${file}.png`, await phone.screenshot());
+    if (phone.takeEvents) fs.writeFileSync(`${file}.events.txt`, (await phone.takeEvents()).join('\n'));
+  }
 
   async function until(check, what = 'the page') {
     const deadline = Date.now() + 40000;

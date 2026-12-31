@@ -5,6 +5,7 @@
  *
  * Needs `sudo safaridriver --enable` once, and in the Simulator app I/O >
  * Keyboard > Connect Hardware Keyboard off (otherwise iOS shows no keyboard).
+ * That is a setting of each simulated phone.
  */
 const fs = require('fs');
 const os = require('os');
@@ -90,6 +91,46 @@ function saveDriverLogs(since) {
   });
 }
 
+// Runs in the page. Keeps the errors, and which touches and clicks arrived, so
+// that a failed test shows whether the phone or the app ignored a tap.
+function watchPage() {
+  window.__errors = [];
+  window.__events = [];
+  window.addEventListener('error', (event) => window.__errors.push(`uncaught: ${event.message}`));
+  window.addEventListener('unhandledrejection', (event) => window.__errors.push(`uncaught: ${event.reason}`));
+  const log = console.error;
+  console.error = (...args) => { window.__errors.push(`console: ${args.join(' ')}`); log.apply(console, args); };
+
+  const note = (text) => window.__events.push(`${Math.round(performance.now())} ${text}`);
+  const names = ['touchstart', 'touchend', 'touchcancel', 'mousemove', 'mousedown', 'mouseup', 'click', 'contextmenu', 'focusin', 'focusout'];
+  for (const name of names) {
+    window.addEventListener(name, (event) => {
+      const spot = event.changedTouches ? event.changedTouches[0] : event;
+      const at = spot.clientX === undefined ? '' : ` at ${Math.round(spot.clientX)},${Math.round(spot.clientY)}`;
+      note(`${name}${at} on ${event.target.tagName} ${event.target.className || ''}`);
+    }, { capture: true, passive: true });
+  }
+  window.visualViewport.addEventListener('resize', () => note(`visible height ${window.visualViewport.height}`));
+  const open = window.open;
+  window.open = (...args) => { note(`window.open ${args[0]}`); return open.apply(window, args); };
+  return window.visualViewport.height;
+}
+
+// Runs in the page. The next finger only tells where it is; the app doesn't see it.
+function catchNextTouch() {
+  window.__caught = null;
+  const names = ['touchstart', 'touchmove', 'touchend', 'touchcancel'];
+  const see = (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.type === 'touchstart') window.__caught = { x: event.touches[0].clientX, y: event.touches[0].clientY };
+    if (event.type === 'touchend' || event.type === 'touchcancel') window.__stopCatching();
+  };
+  if (window.__stopCatching) window.__stopCatching();
+  window.__stopCatching = () => names.forEach((name) => window.removeEventListener(name, see, true));
+  names.forEach((name) => window.addEventListener(name, see, { capture: true, passive: false }));
+}
+
 async function startIphone() {
   const since = Date.now();
   const device = await findSimulator();
@@ -110,6 +151,8 @@ async function startIphone() {
     // Before the simulator, which keeps the computer busy while it boots.
     safaridriver = await startSafaridriver();
     await simctl(['bootstatus', device.udid, '-b'], { timeout: 10 * 60000 });
+    // On a new phone an introduction covers the keyboard the first time.
+    await simctl(['spawn', device.udid, 'defaults', 'write', 'com.apple.keyboard.preferences', 'DidShowContinuousPathIntroduction', '-int', '1']);
     driver = await startSafari(safaridriver.url, device.udid);
     page = await driver.getWindowHandle();
   } catch (err) {
@@ -119,28 +162,56 @@ async function startIphone() {
 
   const evaluate = (fn, ...args) => driver.executeScript(fn, ...args);
 
+  const finger = (from, hold, to) => {
+    const move = ({ x, y }, duration) => ({ type: 'pointerMove', origin: 'viewport', x: Math.round(x), y: Math.round(y), duration });
+    return driver.actions({ async: true }).insert(new Pointer('finger', Pointer.Type.TOUCH),
+      move(from, 0), { type: 'pointerDown', button: 0 }, { type: 'pause', duration: hold },
+      ...(to ? [move(to, 500)] : []), { type: 'pointerUp', button: 0 }).perform();
+  };
+
+  // safaridriver's positions are not always those of the page: Safari draws the
+  // page behind the status bar, and moves it for the keyboard. So touch once and
+  // ask the page where that was, again whenever what is visible has changed.
+  let aimed = { view: null, x: 0, y: 0 };
+  async function aim() {
+    const visible = () => evaluate(() => {
+      const { width, height, offsetTop } = window.visualViewport;
+      return { width, height, offsetTop, scrolled: window.scrollY };
+    });
+    let view = await visible();
+    if (JSON.stringify(view) === aimed.view) return;
+    for (let tries = 0; tries < 15; tries++) {
+      // Not always the same spot, something of Safari may cover it.
+      const at = { x: Math.round(view.width / 2), y: Math.round(view.height * [0.5, 0.3, 0.7][tries % 3]) };
+      await evaluate(catchNextTouch);
+      await finger(at, 60);
+      await wait(1000); // also keeps the next touch from being a double tap
+      const seen = await evaluate(() => { window.__stopCatching(); return window.__caught; });
+      if (seen) {
+        aimed = { view: JSON.stringify(view), x: at.x - seen.x, y: at.y - seen.y };
+        return;
+      }
+      view = await visible();
+    }
+    throw new Error('No touch reaches the page');
+  }
+
   return {
     evaluate,
     stop,
     async open(url) {
       await driver.get(url);
-      fullHeight = await evaluate(() => {
-        window.__errors = [];
-        window.addEventListener('error', (event) => window.__errors.push(`uncaught: ${event.message}`));
-        window.addEventListener('unhandledrejection', (event) => window.__errors.push(`uncaught: ${event.reason}`));
-        const log = console.error;
-        console.error = (...args) => { window.__errors.push(`console: ${args.join(' ')}`); log.apply(console, args); };
-        return window.visualViewport.height;
-      });
+      fullHeight = await evaluate(watchPage);
+      await aim();
     },
+    takeEvents: () => evaluate(() => window.__events.splice(0)),
     takeErrors: () => evaluate(() => window.__errors.splice(0)),
     // A finger on the screen, at a position in the page. It can stay for
     // `hold` milliseconds and then move to `to`.
     async touch(from, { hold = 60, to } = {}) {
-      const move = ({ x, y }, duration) => ({ type: 'pointerMove', origin: 'viewport', x: Math.round(x), y: Math.round(y), duration });
-      await driver.actions({ async: true }).insert(new Pointer('finger', Pointer.Type.TOUCH),
-        move(from, 0), { type: 'pointerDown', button: 0 }, { type: 'pause', duration: hold },
-        ...(to ? [move(to, 500)] : []), { type: 'pointerUp', button: 0 }).perform();
+      await aim();
+      const onScreen = ({ x, y }) => ({ x: x + aimed.x, y: y + aimed.y });
+      await finger(onScreen(from), hold, to && onScreen(to));
     },
     keyboardOpen: async () => fullHeight - await evaluate(() => window.visualViewport.height) > 150,
     // The same as "Done" above the keyboard, which safaridriver can't touch.
@@ -165,7 +236,17 @@ async function startIphone() {
       await driver.switchTo().window(page);
       return urls;
     },
-    screenshot: () => simctl(['io', device.udid, 'screenshot', '-'], { encoding: 'buffer' })
+    // Of the whole screen. To a file: simctl printed nothing with `-`.
+    async screenshot() {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'sshift-iphone-'));
+      try {
+        const file = path.join(folder, 'screen.png');
+        await simctl(['io', device.udid, 'screenshot', file]);
+        return fs.readFileSync(file);
+      } finally {
+        fs.rmSync(folder, { recursive: true, force: true });
+      }
+    }
   };
 }
 

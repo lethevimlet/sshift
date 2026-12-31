@@ -168,8 +168,10 @@ WebGL tests (headless Firefox has no WebGL without a graphics driver).
   uses its own phone and adb server and removes them again
 - `npm run test:all iphone` needs macOS with Xcode. Run
   `sudo safaridriver --enable` once, and turn off I/O > Keyboard > Connect
-  Hardware Keyboard in the Simulator
-- `E2E_ARTIFACTS=<folder>` keeps a screenshot of each test, and the logs of safaridriver
+  Hardware Keyboard in the Simulator, for the newest iPhone in its list
+- `E2E_ARTIFACTS=<folder>` keeps a screenshot of each test. For the iPhone also
+  the logs of safaridriver, and which touches and clicks reached the page
+  (`*.events.txt`)
 - The letters in the terminal look broken or are missing in the emulator's
   screenshots. That is its software graphics driver (it changes with
   `hw.gpu.mode`), so these tests can't judge how text is drawn
