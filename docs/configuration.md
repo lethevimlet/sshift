@@ -502,7 +502,7 @@ SSHIFT supports a plugin system that can observe SSH session data and terminal o
 
 ### Built-in Plugins
 
-Both attention plugins share the same state-transition engine: the tab flashes **only when the agent transitions from working to idle** (reply finished, or a permission/question dialog is waiting). Detection is verified against the live terminal viewport — there are no default prompt-text patterns (strings like `(y/n)`, `press enter` or `❯` appear routinely in chat prose, code and shell prompts and used to cause false flashes). App detection is non-sticky: while the app is off screen (you exited to the shell) no new working episode can start. User keystrokes end the current episode, stop an active flash immediately and suppress flashing while you're typing — a running agent re-arms the episode with its next spinner frame. A flash is also suppressed client-side when the terminal is already visible in a focused browser window, and the client tells the server it was seen so the next event still flashes.
+Both attention plugins share the same state-transition engine: the tab flashes **only when the agent transitions from working to idle** (reply finished, or a permission/question dialog is waiting). Detection is verified against the live terminal viewport — there are no default prompt-text patterns (strings like `(y/n)`, `press enter` or `❯` appear routinely in chat prose, code and shell prompts and used to cause false flashes). App detection is non-sticky: while the app is off screen (you exited to the shell) no new working episode can start. User keystrokes end the current episode, stop an active flash immediately and suppress flashing while you're typing — a running agent re-arms the episode with its next spinner frame. A flash is also suppressed client-side when the terminal is already visible in a focused browser window, and the client tells the server it was seen. A seen tab stays quiet until the next prompt: only text or Enter counts as one, not arrow or page keys, Escape or Ctrl combinations. Leaving a tab counts as having seen it, so a run that ended while you were watching does not flash afterwards; one you leave right after sending the prompt still does.
 
 How the engine avoids getting stuck (missed flashes):
 
@@ -524,6 +524,7 @@ Flashes the browser tab when [OpenCode](https://opencode.ai) finishes working an
 | `checkInterval` | number | `2000` | Milliseconds between periodic viewport checks |
 | `idleThreshold` | number | `2500` | Milliseconds without a work signal before OpenCode is considered idle/finished |
 | `cooldownMs` | number | `3000` | Milliseconds to suppress flashing after user input or after a flash stops |
+| `promptGraceMs` | number | `10000` | A tab left within this time after sending a prompt still flashes when that run ends, even if no work was visible yet |
 | `debounceMs` | number | `300` | Debounce for output-driven evaluations |
 | `footerLines` | number | `8` | Viewport bottom lines scanned for working indicators / custom patterns |
 | `userEchoWindowMs` | number | `1200` | Output arriving within this window after a keystroke counts as echo, not agent work |

@@ -625,3 +625,65 @@ describe('plugin-manager hooks', () => {
     pluginManager.io = null;
   });
 });
+
+describe.each([
+  ['opencode-attention', OpenCodePlugin, () => [OC_WORKING, OC_IDLE]],
+  ['claude-attention', ClaudePlugin, () => [CL_WORKING, CL_IDLE]]
+])('%s: seen tabs stay quiet', (_name, Plugin, screens) => {
+  let ctx, plugin, WORKING, IDLE;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    ctx = makeCtx();
+    [WORKING, IDLE] = screens();
+    plugin = new Plugin(ctx, {});
+    plugin.onSessionConnect(SID);
+    ctx.setScreen(IDLE);
+    jest.advanceTimersByTime(4000);
+  });
+
+  afterEach(() => {
+    plugin.onSessionDisconnect(SID);
+    jest.useRealTimers();
+  });
+
+  const run = () => {
+    ctx.setScreen(WORKING);
+    streamBurst(plugin, 2000, 8);
+    ctx.setScreen(IDLE);
+    plugin.onData(SID, 'done');
+  };
+
+  test('a run that ended on screen moments before leaving the tab', () => {
+    plugin.onUserInput(SID, 'do it\r');
+    jest.advanceTimersByTime(1500);
+    run();
+    jest.advanceTimersByTime(1000);
+    plugin.onSessionFocus(SID);
+    jest.advanceTimersByTime(10000);
+    expect(ctx.flashes).toHaveLength(0);
+  });
+
+  test('leaving right after the prompt still announces the end of the run', () => {
+    plugin.onUserInput(SID, '\r');
+    jest.advanceTimersByTime(500);
+    plugin.onSessionFocus(SID);
+    jest.advanceTimersByTime(1500);
+    run();
+    jest.advanceTimersByTime(10000);
+    expect(ctx.flashes).toHaveLength(1);
+  });
+
+  test.each([
+    ['arrow', '\x1b[A', 0], ['application arrow', '\x1bOA', 0], ['Page Up', '\x1b[5~', 0],
+    ['Ctrl+Right', '\x1b[1;5C', 0], ['Escape', '\x1b', 0], ['Ctrl+C', '\x03', 0],
+    ['Enter', '\r', 1], ['a letter', 'y', 1], ['a paste', '\x1b[200~fix it\x1b[201~', 1]
+  ])('after %s a seen tab flashes only for a prompt', (_key, data, flashes) => {
+    plugin.onSessionFocus(SID);
+    plugin.onUserInput(SID, data);
+    jest.advanceTimersByTime(4000);
+    run();
+    jest.advanceTimersByTime(10000);
+    expect(ctx.flashes).toHaveLength(flashes);
+  });
+});

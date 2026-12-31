@@ -10,10 +10,17 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   gitleaks:
     name: Secret scanning
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # gitleaks lists the commits of the pull request
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,6 +34,7 @@ jobs:
   install-and-test:
     name: Install & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -102,4 +110,62 @@ jobs:
         with:
           name: dev-server-log
           path: /tmp/dev-server.log
+          if-no-files-found: ignore
+
+  # The end-to-end tests start their own server and SSH server, so they need
+  # neither Docker nor secrets and run the same on every platform. Linux also
+  # runs them in Firefox.
+  e2e:
+    name: End-to-end (${{ matrix.os }}, ${{ matrix.browser }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, browser: chrome }
+          - { os: ubuntu-latest, browser: firefox }
+          - { os: macos-latest, browser: chrome }
+          - { os: windows-latest, browser: chrome }
+    env:
+      E2E_BROWSER: ${{ matrix.browser }}
+      E2E_ARTIFACTS: e2e-artifacts
+      SKIP_SSH_TESTS: 'true'
+      PUPPETEER_CACHE_DIR: ${{ github.workspace }}/.puppeteer
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+
+      - name: Setup Socket Firewall
+        uses: socketdev/action@v1
+        with:
+          mode: firewall
+
+      - name: Install dependencies
+        run: sfw pnpm install --frozen-lockfile
+
+      - name: Cache the browser
+        uses: actions/cache@v4
+        with:
+          path: .puppeteer
+          key: puppeteer-${{ matrix.browser }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install the browser
+        run: npx puppeteer browsers install ${{ matrix.browser }}
+
+      - name: Run end-to-end tests
+        run: pnpm test:e2e
+
+      - name: Upload screenshots and server logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ matrix.os }}-${{ matrix.browser }}
+          path: e2e-artifacts
           if-no-files-found: ignore

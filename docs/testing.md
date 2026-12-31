@@ -31,18 +31,34 @@ npx puppeteer browsers install chrome
 
 ## Running Tests
 
+### Everything at once
+
+```bash
+npx puppeteer browsers install chrome
+npx puppeteer browsers install firefox
+npm run test:all
+```
+
+This starts a server with its own HOME, data folder and free port, runs every
+suite against it (the end-to-end tests in Chrome and in Firefox) and stops it
+again. It never touches an installed sshift or your settings.
+
 ### Important: Test Requirements
 
 **Unit tests** run without any prerequisites.
 
-**Integration and Browser tests** require a running server:
+**End-to-end tests** start their own server and SSH server.
+
+**Integration and Browser tests** require a running server. `npm run dev` alone
+uses your real settings and logins, so give it its own folder:
 
 ```bash
 # Terminal 1: Start development server
-npm run dev
+export DEV_HOME="$(mktemp -d)"
+HOME="$DEV_HOME" SSHIFT_DATA_DIR="$DEV_HOME/data" node sshift --dev --port 3000
 
 # Terminal 2: Run tests
-npm test
+SERVER_URL=https://localhost:3000 npm test
 ```
 
 ### Run All Tests
@@ -118,6 +134,24 @@ npm run test:browser
 - Test WebSocket connections
 - **Requirements**: Chrome/Chromium with system dependencies
 
+### End-to-End Tests (`tests/e2e/`)
+
+- Use the app as people do, in a real browser: `npm run test:e2e`
+- Every test gets its own copy of the app and an SSH server that prints
+  exactly what the test tells it to (`tests/helpers/isolated-app.js`)
+- `E2E_BROWSER=firefox` runs them in Firefox instead of Chrome
+- `E2E_ARTIFACTS=<folder>` keeps a screenshot and the server log of each test
+
+| Platform | Where it is tested |
+|----------|--------------------|
+| Linux, Chrome and Firefox | `npm run test:all` and GitHub Actions |
+| macOS and Windows, Chrome | GitHub Actions |
+| Android | Only as a phone emulated in Chrome, with a simulated keyboard |
+| iPhone (Safari) | Not tested |
+
+Firefox skips the phone tests (Puppeteer can't emulate one in it) and the
+WebGL tests (headless Firefox has no WebGL without a graphics driver).
+
 ## Test Files
 
 ### Core Test Files
@@ -132,6 +166,8 @@ npm run test:browser
 ### Test Utilities
 
 - `tests/helpers/test-utils.js` - Test utilities and helpers
+- `tests/helpers/isolated-app.js` - Isolated copy of the app for end-to-end tests
+- `tests/run-all.js` - Runs every suite (`npm run test:all`)
 - `tests/setup.js` - Jest setup configuration
 
 ## Continuous Integration

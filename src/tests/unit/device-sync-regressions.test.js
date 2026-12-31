@@ -103,6 +103,39 @@ describe('per-device layout and mobile tab sync regressions', () => {
   });
 });
 
+describe('bookmarks are stored through the open socket', () => {
+  let client;
+  let emitWithAck;
+
+  beforeEach(() => {
+    client = loadClient();
+    client.renderBookmarks = jest.fn();
+    client.showToast = jest.fn();
+    client.bookmarks = [{ id: 'b1', name: 'Box' }];
+    emitWithAck = jest.fn(async (_event, { id, bookmark }) => ({ bookmark: { id: id || 'new', name: 'Box', ...bookmark } }));
+    client.socket = { connected: true, timeout: () => ({ emitWithAck }) };
+  });
+
+  test('adding one', async () => {
+    await client.addBookmark({ name: 'Second' });
+    expect(emitWithAck).toHaveBeenCalledWith('bookmark-save', { id: '', bookmark: { name: 'Second' } });
+    expect(client.bookmarks.map((b) => b.id)).toEqual(['b1', 'new']);
+  });
+
+  test('moving one to a folder keeps the rest of it', async () => {
+    expect(await client.moveBookmarkToFolder('b1', 'f1')).toBe(true);
+    expect(emitWithAck).toHaveBeenCalledWith('bookmark-save', { id: 'b1', bookmark: { folderId: 'f1' } });
+    expect(client.bookmarks).toEqual([{ id: 'b1', name: 'Box', folderId: 'f1' }]);
+  });
+
+  test('a refusal of the server is shown', async () => {
+    emitWithAck.mockResolvedValue({ error: 'Encrypted bookmarks are locked' });
+    await client.cloneBookmark(client.bookmarks[0]);
+    expect(client.showToast).toHaveBeenCalledWith('Encrypted bookmarks are locked', 'error');
+    expect(client.bookmarks).toHaveLength(1);
+  });
+});
+
 describe('focused session server relay', () => {
   test('tabs-save stores and broadcasts the source focused session', () => {
     jest.resetModules();

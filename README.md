@@ -27,6 +27,7 @@ A modern, responsive web-based SSH and SFTP terminal client built with Node.js, 
 - 🔐 **SSH Terminal** - Full xterm.js emulation with TUI support (vim, nano, htop, tmux)
 - 📁 **SFTP Browser** - File manager interface with upload/download
 - 🔗 **Persistent Sessions** - Background SSH sessions stay alive even while browsing
+- 🔗 **Clickable Links** - Click or tap a web address in the terminal to open it in a new tab
 - 🤖 **AI Attention Alerts** - Tab flash notifications when AI tools (OpenCode, Claude) need your input
 - 🗂️ **Tabbed Interface** - Multiple concurrent sessions
 - 🔖 **Bookmarks** - Save connection details for quick access
@@ -251,7 +252,7 @@ Detects when [OpenCode](https://opencode.ai) finishes working (its spinner and "
 
 Detects when [Claude Code](https://claude.ai) finishes working or shows a permission dialog ("esc to interrupt" and the spinner disappear) and flashes the tab.
 
-A flash stops as soon as you look at the tab and does not come back until you send the next prompt in that session. Turn each one on or off in **Settings → Sessions** (or **Settings → Plugins**).
+A flash stops as soon as you look at the tab and does not come back until you send the next prompt in that session. Scrolling or moving around with the arrow keys is not a prompt, and a tab you were looking at when the agent finished does not flash after you leave it. Turn each one on or off in **Settings → Sessions** (or **Settings → Plugins**).
 
 ### Enabling Plugins
 

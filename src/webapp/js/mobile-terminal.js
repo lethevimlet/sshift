@@ -479,6 +479,9 @@ class MobileTerminalHandler {
       btn.addEventListener('touchstart', (e) => {
         e.stopPropagation();
       }, { passive: true });
+
+      // A button takes the focus when pressed, which closes the keyboard.
+      btn.addEventListener('mousedown', (e) => e.preventDefault());
     });
     
     // Close menu on outside click. Ignore the click a browser may still
@@ -1269,8 +1272,8 @@ class MobileTerminalHandler {
     // model): the next suggestion tap then re-inserted text from the
     // stale model — the "autocomplete repeats words" family. A tap on the
     // terminal while typing is extremely common (dismissing a suggestion
-    // popup, repositioning). Long press, double tap, selection and drags
-    // collapse the keyboard themselves when they are detected.
+    // popup, repositioning). Selecting doesn't close the keyboard either:
+    // that moved the text away from under the finger.
     
     const touch = e.touches[0];
     const now = Date.now();
@@ -1430,11 +1433,9 @@ class MobileTerminalHandler {
       return;
     }
     
-    // Set selecting mode to prevent keyboard from appearing
+    // Set selecting mode to prevent keyboard from appearing. One that is
+    // already open stays: closing it resizes the page under the finger.
     this.touchState.isSelecting = true;
-    
-    // Force keyboard to collapse
-    this._collapseKeyboard();
     
     // Select the entire line
     this.selection.start = { x: 0, y: coords.y };
@@ -1458,11 +1459,9 @@ class MobileTerminalHandler {
       return;
     }
     
-    // Set selecting mode to prevent keyboard from appearing
+    // Set selecting mode to prevent keyboard from appearing. One that is
+    // already open stays: closing it resizes the page under the finger.
     this.touchState.isSelecting = true;
-    
-    // Force keyboard to collapse
-    this._collapseKeyboard();
     
     // Select word at position
     const wordRange = this._getWordAtPosition(coords.x, coords.y);
@@ -1613,9 +1612,6 @@ class MobileTerminalHandler {
     
     // Start scroll tracking when selection is active
     this._startScrollTracking();
-    
-    // Force keyboard to collapse when selection is active
-    this._collapseKeyboard();
     
     // Normalize selection (start should be before end)
     const start = this.selection.start;

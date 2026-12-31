@@ -5,6 +5,9 @@
  * HOME, data folder and free port, in dev mode. A copy, because a config in
  * `<package>/.env/` wins over SSHIFT_DATA_DIR: in a developer's checkout the
  * tests would otherwise use their settings and bookmarks.
+ *
+ * E2E_BROWSER=firefox uses Firefox instead of Chrome. With E2E_ARTIFACTS set
+ * to a folder, every test leaves its last screenshot and the server log there.
  */
 const fs = require('fs');
 const net = require('net');
@@ -39,7 +42,40 @@ function answers(url) {
   });
 }
 
-async function startIsolatedApp({ config = {} } = {}) {
+const BROWSER = process.env.E2E_BROWSER || 'chrome';
+
+function launchBrowser() {
+  if (BROWSER === 'firefox') {
+    return puppeteer.launch({
+      browser: 'firefox',
+      headless: true,
+      acceptInsecureCerts: true,
+      // Also use WebGL where there is only a software renderer.
+      extraPrefsFirefox: { 'webgl.force-enabled': true }
+    });
+  }
+  return puppeteer.launch({
+    headless: true,
+    args: [
+      '--no-sandbox', '--disable-setuid-sandbox', '--ignore-certificate-errors',
+      // WebGL in software, so the terminals use the renderer users have.
+      '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'
+    ]
+  });
+}
+
+async function saveArtifacts(browser, log) {
+  const folder = process.env.E2E_ARTIFACTS;
+  if (!folder) return;
+  const test = globalThis.expect ? expect.getState().currentTestName : 'server';
+  const file = path.join(folder, `${BROWSER} ${test}`.replace(/[^\w-]+/g, '-').slice(0, 150));
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(`${file}.log`, log);
+  const page = browser && (await browser.pages()).pop();
+  if (page) await page.screenshot({ path: `${file}.png` });
+}
+
+async function startIsolatedApp({ config = {}, withBrowser = true } = {}) {
   const ssh = await startFakeSshServer();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sshift-e2e-'));
   const appDir = path.join(home, 'app');
@@ -48,14 +84,14 @@ async function startIsolatedApp({ config = {} } = {}) {
   for (const entry of ['sshift', 'package.json', 'src/server', 'src/webapp', 'plugins']) {
     fs.cpSync(path.join(ROOT, entry), path.join(appDir, entry), { recursive: true });
   }
-  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(appDir, 'node_modules'), 'dir');
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(appDir, 'node_modules'), 'junction');
 
   const port = await freePort();
   fs.writeFileSync(path.join(dataDir, '.env', 'config.json'), JSON.stringify({
     port, devPort: port, bind: '127.0.0.1', enableHttps: true, sticky: true,
     plugins: [], bookmarks: [], folders: [], ...config
   }));
-  const env = { ...process.env, HOME: home, SSHIFT_DATA_DIR: dataDir, PORT: String(port), BIND: '127.0.0.1' };
+  const env = { ...process.env, HOME: home, USERPROFILE: home, SSHIFT_DATA_DIR: dataDir, PORT: String(port), BIND: '127.0.0.1' };
   const cli = path.join(appDir, 'sshift');
 
   let log = '';
@@ -65,12 +101,14 @@ async function startIsolatedApp({ config = {} } = {}) {
   let browser = null;
 
   const stop = async () => {
+    await saveArtifacts(browser, log).catch((err) => console.warn('No artifacts:', err.message));
     if (browser) await browser.close().catch(() => {});
     try {
       execFileSync(process.execPath, [cli, '--dev', '--stop'], { cwd: appDir, env, stdio: 'ignore' });
     } finally {
       await ssh.stop();
-      fs.rmSync(home, { recursive: true, force: true });
+      // Windows keeps files of a process locked for a moment after its end.
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   };
 
@@ -81,14 +119,7 @@ async function startIsolatedApp({ config = {} } = {}) {
       if (child.exitCode !== null || Date.now() > deadline) throw new Error(`sshift did not start:\n${log}`);
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
-    browser = await puppeteer.launch({
-      headless: true,
-      args: [
-        '--no-sandbox', '--disable-setuid-sandbox', '--ignore-certificate-errors',
-        // WebGL in software, so the terminals use the renderer users have.
-        '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'
-      ]
-    });
+    if (withBrowser) browser = await launchBrowser();
   } catch (err) {
     await stop();
     throw err;
@@ -96,4 +127,4 @@ async function startIsolatedApp({ config = {} } = {}) {
   return { url, ssh, browser, stop, log: () => log };
 }
 
-module.exports = { startIsolatedApp };
+module.exports = { startIsolatedApp, BROWSER };

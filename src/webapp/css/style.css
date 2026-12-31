@@ -2385,13 +2385,9 @@ body.dragging-tabs .tabs-container {
   background-color: #0d1117;
 }
 
+/* No height here: xterm sets it, and mouse and links only work inside it. */
 .terminal-container .xterm-screen {
-  height: 100% !important;
   position: relative;
-}
-
-.terminal-container .xterm-rows {
-  height: 100% !important;
 }
 
 /* Ensure xterm helper elements don't interfere */
@@ -2510,7 +2506,6 @@ body.dragging-tabs .tabs-container {
   -webkit-user-select: text !important;
   -moz-user-select: text !important;
   -ms-user-select: text !important;
-  height: 100% !important;
 }
 
 /* Ensure the terminal screen and canvas are visible */
@@ -4701,14 +4696,6 @@ body.dragging-tabs .tabs-container {
     background-color: var(--terminal-scrollbar-thumb, #3d444d) !important;
   }
   
-  .terminal-container .xterm-screen {
-    height: 100% !important;
-  }
-  
-  .terminal-container .xterm-rows {
-    height: 100% !important;
-  }
-  
   .terminal-wrapper {
     /* Position absolute to fill terminals-container */
     position: absolute;
@@ -5261,10 +5248,6 @@ body.dragging-tabs .tabs-container {
   }
   
   .terminal-container .xterm-viewport {
-    padding: 6px 8px !important;
-  }
-  
-  .terminal-container .xterm-screen {
     padding: 6px 8px !important;
   }
 }

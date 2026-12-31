@@ -6,7 +6,11 @@
  * with an SSH server that prints exactly what the test tells it to.
  */
 const { KnownDevices } = require('puppeteer');
-const { startIsolatedApp } = require('../helpers/isolated-app');
+const { startIsolatedApp, BROWSER } = require('../helpers/isolated-app');
+
+// Headless Firefox has no WebGL without a graphics driver (it then uses the
+// DOM renderer), and Puppeteer can't emulate a phone in it.
+const testInChrome = BROWSER === 'chrome' ? test : test.skip;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -72,7 +76,7 @@ describe('issue #1', () => {
   // Where a text of the visible terminal is on the screen.
   const locate = (text) => page.evaluate((wanted) => {
     const { terminal } = window.app.sessions.get(window.app.activeSessionId);
-    const box = terminal.element.querySelector('.xterm-screen canvas').getBoundingClientRect();
+    const box = terminal.element.querySelector('.xterm-screen').getBoundingClientRect();
     const buffer = terminal.buffer.active;
     for (let row = 0; row < terminal.rows; row++) {
       const line = buffer.getLine(buffer.viewportY + row);
@@ -121,7 +125,61 @@ describe('issue #1', () => {
     expect(await panels()).toEqual([['one', 'three'], ['two']]);
   }, 60000);
 
-  test('a terminal whose WebGL context was lost is drawn again at once', async () => {
+  test('the buttons of every panel work once after a reload', async () => {
+    await openPage();
+    await page.evaluate(() => window.app.setLayout('2-columns'));
+    await openTab('one');
+    await page.reload();
+    await page.waitForFunction(() => window.app && window.app._initReady && window.app.sessions.size === 1 &&
+      [...window.app.sessions.values()][0].connected);
+    await wait(1000);
+    const size = () => page.evaluate(() => [...window.app.sessions.values()][0].terminal.options.fontSize);
+
+    const before = await size();
+    await page.click('#panel-0-0-increaseFontBtn');
+    expect(await size()).toBe(before + 1);
+
+    await page.click('#panel-1-0-quickSshBtn');
+    await page.waitForSelector('#connectionModal.active');
+    await page.evaluate(() => window.app.closeModal('connectionModal'));
+
+    await page.evaluate(() => window.app.setLayout('single'));
+    await wait(500);
+    await page.click('#increaseFontBtn');
+    expect(await size()).toBe(before + 2);
+  }, 60000);
+
+  test('a new tab that was never clicked stays in front after a reconnect', async () => {
+    await openPage();
+    await openTab('one');
+    await openTab('two');
+    await page.evaluate(() => window.app.socket.io.engine.close());
+    await wait(4000);
+
+    expect(await page.evaluate(() => window.app.sessions.get(window.app.activeSessionId).name)).toBe('two');
+  }, 60000);
+
+  testInChrome('many tabs share a few WebGL contexts and the visible one always has one', async () => {
+    await openPage();
+    const users = Array.from({ length: 10 }, (_, i) => `user${i}`);
+    for (const user of users) await openTab(user);
+    const drawnWithWebGL = () => page.evaluate(() =>
+      [...window.app.sessions.values()].filter((s) => s.webglAddon).map((s) => s.name));
+    expect(await drawnWithWebGL()).toEqual(users.slice(2));
+
+    await showTab('user0');
+    await wait(1000);
+    expect(await drawnWithWebGL()).toEqual(['user0', ...users.slice(3)]);
+
+    // Restoring shows every terminal for a moment.
+    await page.reload();
+    await page.waitForFunction((count) => window.app && window.app._initReady && window.app.sessions.size === count &&
+      !window.app.isRestoring && [...window.app.sessions.values()].every((s) => s.connected), {}, users.length);
+    await wait(1500);
+    expect(await drawnWithWebGL()).toEqual(['user0']);
+  }, 90000);
+
+  testInChrome('a terminal whose WebGL context was lost is drawn again at once', async () => {
     await openPage();
     await openTab('one');
     app.ssh.print('one', `${HIDE_CURSOR}some text\r\nmore text\r\n`);
@@ -140,7 +198,7 @@ describe('issue #1', () => {
     expect(await picture() === before).toBe(true);
   }, 60000);
 
-  test('glyphs damaged in GPU memory are drawn again after waking up', async () => {
+  testInChrome('glyphs damaged in GPU memory are drawn again after waking up', async () => {
     await openPage({
       before: (p) => p.evaluateOnNewDocument(() => {
         window.__textures = [];
@@ -208,7 +266,9 @@ describe('issue #1', () => {
       await action();
       await wait(1500);
       app.browser.off('targetcreated', onTarget);
-      return { opened: opened.map((target) => target.url()), dialogs };
+      // Firefox shows its own error page for a host that doesn't exist.
+      const address = (url) => (url.startsWith('about:neterror') ? new URL(url).searchParams.get('u') : url);
+      return { opened: opened.map((target) => address(target.url())), dialogs };
     }
 
     async function click({ x, y }) {
@@ -229,6 +289,16 @@ describe('issue #1', () => {
         .toEqual({ opened: ['https://example.test/page'], dialogs: [] });
     }, 60000);
 
+    test('a named link can only lead to a web page', async () => {
+      await openPage();
+      await openTab('one');
+      app.ssh.print('one', '\r\n\x1b]8;;javascript:alert(1)\x1b\\the manual\x1b]8;;\x1b\\\r\n');
+      await wait(800);
+      const link = await locate('the manual');
+
+      expect(await openedBy(() => click(link))).toEqual({ opened: [], dialogs: [] });
+    }, 60000);
+
     test('a click on a named link opens it without a warning', async () => {
       await openPage();
       await openTab('one');
@@ -240,7 +310,7 @@ describe('issue #1', () => {
         .toEqual({ opened: ['https://example.test/named'], dialogs: [] });
     }, 60000);
 
-    test('a tap on an address opens it on a phone', async () => {
+    testInChrome('a tap on an address opens it on a phone', async () => {
       await openPage({ device: KnownDevices['Pixel 5'] });
       await openTab('one');
       app.ssh.print('one', '\r\nhttps://example.test/page\r\n');
@@ -252,7 +322,7 @@ describe('issue #1', () => {
     }, 60000);
   });
 
-  test('selecting text on a phone keeps the keyboard open and the text in place', async () => {
+  testInChrome('selecting text on a phone keeps the keyboard open and the text in place', async () => {
     const device = KnownDevices['Pixel 5'];
     const keyboard = { open: false };
     await openPage({

@@ -125,6 +125,7 @@ function registerSSHHandlers(socket, io) {
       socket.emit('ssh-error', {
         sessionId: data.sessionId,
         message: 'Sync rate limit reached, please wait',
+        retryAfterMs: SYNC_RATE_LIMIT_MS - (now - last) + 50,
         advisory: true
       });
       return;
