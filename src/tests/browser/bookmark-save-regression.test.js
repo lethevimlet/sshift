@@ -5,8 +5,10 @@ const http = require('http');
 const express = require('express');
 const { Server } = require('socket.io');
 const puppeteer = require('puppeteer');
+const { failOnPageErrors } = require('../helpers/page-errors');
 
 describe('bookmark editor navigation regression', () => {
+  const pageErrors = failOnPageErrors();
   let browser;
   let server;
   let io;
@@ -43,7 +45,7 @@ describe('bookmark editor navigation regression', () => {
   });
 
   test.each(['click', 'Enter'])('%s saves a URL without HTTPS fetch, page navigation or certificate dialog', async action => {
-    const page = await browser.newPage();
+    const page = pageErrors.watch(await browser.newPage());
     try {
       await page.setRequestInterception(true);
       page.on('request', request => request.url().startsWith(url + '/') ? request.continue() : request.abort());

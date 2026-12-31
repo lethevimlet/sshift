@@ -4,11 +4,13 @@
  */
 
 const puppeteer = require('puppeteer');
+const { failOnPageErrors } = require('../helpers/page-errors');
 const { sleep } = require('../helpers/test-utils');
 
 const SERVER_URL = process.env.SERVER_URL || 'http://localhost:3000';
 
 describe('Settings Modal Tests', () => {
+  const pageErrors = failOnPageErrors();
   // Increase timeout for browser tests
   jest.setTimeout(60000);
 
@@ -32,20 +34,7 @@ describe('Settings Modal Tests', () => {
   });
 
   beforeEach(async () => {
-    page = await browser.newPage();
-    
-    // Enable console logging for debugging
-    page.on('console', msg => {
-      if (msg.type() === 'error') {
-        const text = msg.text();
-        // Filter out expected errors (favicon, missing resources, etc.)
-        if (!text.includes('Failed to load resource') && 
-            !text.includes('404') &&
-            !text.includes('favicon.ico')) {
-          console.error('Browser console error:', text);
-        }
-      }
-    });
+    page = pageErrors.watch(await browser.newPage());
     
     // Navigate to the app
     await page.goto(SERVER_URL, { waitUntil: 'networkidle2' });

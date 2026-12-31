@@ -4,6 +4,7 @@
  */
 
 const puppeteer = require('puppeteer');
+const { failOnPageErrors } = require('../helpers/page-errors');
 const { sleep } = require('../helpers/test-utils');
 
 const SERVER_URL = process.env.SERVER_URL || 'http://localhost:3000';
@@ -21,6 +22,7 @@ const SKIP_SSH_TESTS = process.env.SKIP_SSH_TESTS === 'true' || !process.env.TES
 const describeSSH = SKIP_SSH_TESTS ? describe.skip : describe;
 
 describe('Browser UI Tests', () => {
+  const pageErrors = failOnPageErrors();
   // Increase timeout for browser tests
   jest.setTimeout(60000);
 
@@ -52,7 +54,7 @@ describe('Browser UI Tests', () => {
 
   describe('Page Loading', () => {
     beforeEach(async () => {
-      page = await browser.newPage();
+      page = pageErrors.watch(await browser.newPage());
       
       // Collect console messages
       page.on('console', msg => {
@@ -132,7 +134,7 @@ describe('Browser UI Tests', () => {
 
   describeSSH('SSH Connection UI', () => {
     beforeEach(async () => {
-      page = await browser.newPage();
+      page = pageErrors.watch(await browser.newPage());
       
       page.on('console', msg => {
         consoleMessages.push(`[${msg.type()}] ${msg.text()}`);
@@ -176,6 +178,7 @@ describe('Browser UI Tests', () => {
       
       // Fill in connection form
       await page.type('#connHost', TEST_CONFIG.host);
+      await page.$eval('#connPort', (field, port) => { field.value = port; }, TEST_CONFIG.port);
       await page.type('#connUsername', TEST_CONFIG.username);
       await page.type('#connPassword', TEST_CONFIG.password);
       
@@ -197,6 +200,7 @@ describe('Browser UI Tests', () => {
       
       // Fill in connection form
       await page.type('#connHost', TEST_CONFIG.host);
+      await page.$eval('#connPort', (field, port) => { field.value = port; }, TEST_CONFIG.port);
       await page.type('#connUsername', TEST_CONFIG.username);
       await page.type('#connPassword', TEST_CONFIG.password);
       
@@ -218,7 +222,7 @@ describe('Browser UI Tests', () => {
 
   describeSSH('Session Management', () => {
     beforeEach(async () => {
-      page = await browser.newPage();
+      page = pageErrors.watch(await browser.newPage());
       
       page.on('console', msg => {
         consoleMessages.push(`[${msg.type()}] ${msg.text()}`);
@@ -245,6 +249,7 @@ describe('Browser UI Tests', () => {
       
       // Fill in connection form
       await page.type('#connHost', TEST_CONFIG.host);
+      await page.$eval('#connPort', (field, port) => { field.value = port; }, TEST_CONFIG.port);
       await page.type('#connUsername', TEST_CONFIG.username);
       await page.type('#connPassword', TEST_CONFIG.password);
       

@@ -7,6 +7,7 @@
  */
 const { KnownDevices } = require('puppeteer');
 const { startIsolatedApp, BROWSER } = require('../helpers/isolated-app');
+const { failOnPageErrors } = require('../helpers/page-errors');
 
 // Headless Firefox has no WebGL without a graphics driver (it then uses the
 // DOM renderer), and Puppeteer can't emulate a phone in it.
@@ -17,8 +18,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 describe('issue #1', () => {
   let app;
   let page;
-  let pageErrors; // uncaught errors and console errors
-  let uncaught = [];
+  const pageErrors = failOnPageErrors();
 
   beforeEach(async () => {
     app = await startIsolatedApp({
@@ -32,17 +32,10 @@ describe('issue #1', () => {
   afterEach(async () => {
     if (app) await app.stop();
     app = null;
-    expect(uncaught).toEqual([]);
   }, 30000);
 
   async function openPage({ device, before } = {}) {
-    page = await app.browser.newPage();
-    pageErrors = [];
-    uncaught = [];
-    page.on('pageerror', (err) => { pageErrors.push(err.message); uncaught.push(err.message); });
-    page.on('console', (message) => {
-      if (message.type() === 'error') pageErrors.push(message.text());
-    });
+    page = pageErrors.watch(await app.browser.newPage());
     if (device) await page.emulate(device);
     else await page.setViewport({ width: 1280, height: 800 });
     if (before) await before(page);
@@ -117,11 +110,9 @@ describe('issue #1', () => {
       .map((panel) => [...panel.querySelectorAll('.tab .tab-name')].map((tab) => tab.textContent.trim()).sort()));
     expect(await panels()).toEqual([['one', 'three'], ['two']]);
 
-    pageErrors = [];
     await page.reload();
     await wait(5000);
 
-    expect(pageErrors).toEqual([]);
     expect(await panels()).toEqual([['one', 'three'], ['two']]);
   }, 60000);
 

@@ -5,14 +5,37 @@
  * with its own HOME, data folder and free port, so it never touches an
  * installed sshift, and always stops it again. The end-to-end tests start
  * their own servers and run in Chrome and in Firefox.
+ *
+ * `npm run test:all app chrome` runs only a part: `app` is the unit,
+ * integration and browser tests, `chrome` and `firefox` the end-to-end tests
+ * in that browser. With CI set (small computers) nothing runs at once.
  */
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const { startIsolatedApp } = require('./helpers/isolated-app');
+const { teardown: removeSshContainer } = require('./global-setup');
 
 const ROOT = path.join(__dirname, '..', '..');
 const JEST = require.resolve('jest/bin/jest');
 const running = new Set();
+let interrupted = false;
+
+// Jest ends on a signal without its clean-up, so end what it started too.
+function killTree(root) {
+  if (process.platform === 'win32') {
+    execFileSync('taskkill', ['/PID', String(root), '/T', '/F'], { stdio: 'ignore' });
+    return;
+  }
+  const processes = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' })
+    .trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number));
+  const tree = [root];
+  for (const parent of tree) tree.push(...processes.filter(([, ppid]) => ppid === parent).map(([pid]) => pid));
+  for (const pid of tree) {
+    try { process.kill(pid, 'SIGTERM'); } catch (_) { /* already gone */ }
+  }
+}
 
 // Prints the output of a run in one piece, as several run at once.
 function jest(title, args, env) {
@@ -32,28 +55,53 @@ function jest(title, args, env) {
   });
 }
 
-// In two halves at once, as each test mostly waits.
-const endToEnd = (browser) => ['attention', '^(?!.*attention)'].map((names, i) =>
+async function appTests() {
+  const app = await startIsolatedApp({ withBrowser: false });
+  try {
+    return await jest('Unit, integration and browser tests',
+      ['--runInBand', '--testPathIgnorePatterns', '/node_modules/', '/src/tests/helpers/', '/src/tests/e2e/'],
+      { SERVER_URL: app.url });
+  } finally {
+    await app.stop();
+    if (interrupted) {
+      process.env._SSHIFT_TEST_FIXTURE_STARTED = '1';
+      await removeSshContainer();
+    }
+  }
+}
+
+// In two halves, as each test mostly waits.
+const endToEnd = (browser) => ['attention|main features', '^(?!.*(attention|main features))'].map((names, i) => () =>
   jest(`End-to-end tests in ${browser}, part ${i + 1}`,
     ['--runInBand', '--testPathPatterns', 'src/tests/e2e', '--testNamePattern', names],
     { E2E_BROWSER: browser, SKIP_SSH_TESTS: 'true' }));
 
+const SUITES = { app: [appTests], chrome: endToEnd('chrome'), firefox: endToEnd('firefox') };
+
 async function main() {
-  const app = await startIsolatedApp({ withBrowser: false });
-  const interrupt = () => { for (const child of running) child.kill('SIGINT'); };
+  const names = process.argv.slice(2);
+  const unknown = names.filter((name) => !SUITES[name]);
+  if (unknown.length) throw new Error(`Unknown: ${unknown}. Choose from: ${Object.keys(SUITES).join(', ')}`);
+  const runs = (names.length ? names : Object.keys(SUITES)).flatMap((name) => SUITES[name]);
+
+  const interrupt = () => {
+    interrupted = true;
+    for (const child of running) killTree(child.pid);
+  };
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
+
+  // Holds the servers' files and the browser profiles.
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'sshift-tests-'));
+  process.env.PUPPETEER_TMP_DIR = folder;
+  const start = async (run) => !interrupted && await run();
   try {
-    const results = await Promise.all([
-      jest('Unit, integration and browser tests',
-        ['--runInBand', '--testPathIgnorePatterns', '/node_modules/', '/src/tests/helpers/', '/src/tests/e2e/'],
-        { SERVER_URL: app.url }),
-      ...endToEnd('chrome'),
-      ...endToEnd('firefox')
-    ]);
-    return results.every(Boolean);
+    if (!process.env.CI) return (await Promise.all(runs.map(start))).every(Boolean);
+    let passed = true;
+    for (const run of runs) passed = await start(run) && passed;
+    return passed;
   } finally {
-    await app.stop();
+    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
   }
 }
 

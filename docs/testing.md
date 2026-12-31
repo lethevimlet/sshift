@@ -41,7 +41,9 @@ npm run test:all
 
 This starts a server with its own HOME, data folder and free port, runs every
 suite against it (the end-to-end tests in Chrome and in Firefox) and stops it
-again. It never touches an installed sshift or your settings.
+again, also when a test fails. It never touches an installed sshift or your
+settings. `npm run test:all app chrome` runs only a part of it: `app` (unit,
+integration and browser tests), `chrome` or `firefox` (end-to-end tests).
 
 ### Important: Test Requirements
 
@@ -138,19 +140,33 @@ npm run test:browser
 
 - Use the app as people do, in a real browser: `npm run test:e2e`
 - Every test gets its own copy of the app and an SSH server that prints
-  exactly what the test tells it to (`tests/helpers/isolated-app.js`)
+  exactly what the test tells it to (`tests/helpers/isolated-app.js`). The copy
+  has only the files of the npm package
+- `main-features.test.js` goes through SSH, bookmarks and SFTP
 - `E2E_BROWSER=firefox` runs them in Firefox instead of Chrome
 - `E2E_ARTIFACTS=<folder>` keeps a screenshot and the server log of each test
 
 | Platform | Where it is tested |
 |----------|--------------------|
 | Linux, Chrome and Firefox | `npm run test:all` and GitHub Actions |
-| macOS and Windows, Chrome | GitHub Actions |
+| macOS and Windows, Chrome | GitHub Actions: `npm run test:all app chrome` |
 | Android | Only as a phone emulated in Chrome, with a simulated keyboard |
 | iPhone (Safari) | Not tested |
 
 Firefox skips the phone tests (Puppeteer can't emulate one in it) and the
 WebGL tests (headless Firefox has no WebGL without a graphics driver).
+
+### Errors in the page
+
+Every browser and end-to-end test fails on an uncaught error or a console error
+in a page (`tests/helpers/page-errors.js`). A test that causes one on purpose
+names it with `expectError(/pattern/)`.
+
+### SSH server for the tests
+
+The integration and browser tests log in to the OpenSSH container in
+`docker/test-ssh`. Without Docker they use the SSH and SFTP server in
+`tests/helpers/fake-ssh-server.js`, so they are not skipped on macOS and Windows.
 
 ## Test Files
 
@@ -167,6 +183,7 @@ WebGL tests (headless Firefox has no WebGL without a graphics driver).
 
 - `tests/helpers/test-utils.js` - Test utilities and helpers
 - `tests/helpers/isolated-app.js` - Isolated copy of the app for end-to-end tests
+- `tests/helpers/page-errors.js` - Fails a test on errors in its pages
 - `tests/run-all.js` - Runs every suite (`npm run test:all`)
 - `tests/setup.js` - Jest setup configuration
 
@@ -174,9 +191,8 @@ WebGL tests (headless Firefox has no WebGL without a graphics driver).
 
 For CI/CD pipelines, ensure:
 
-1. **Environment variables** are set in CI config
-2. **Chrome dependencies** are installed
-3. **Test server** is running for integration tests
+1. **Chrome dependencies** are installed
+2. **`npm run test:all`** runs the tests: it starts, waits for and stops the server itself
 
 ### Example GitHub Actions
 
@@ -194,7 +210,7 @@ For CI/CD pipelines, ensure:
   run: npx puppeteer browsers install chrome
 
 - name: Run tests
-  run: npm test
+  run: npm run test:all app chrome
 ```
 
 ## Troubleshooting Tests
@@ -205,14 +221,10 @@ For CI/CD pipelines, ensure:
 
 **Cause**: Integration and browser tests require a running development server
 
-**Solution**: Start the development server before running tests:
+**Solution**: Let the test command start one, or see [Test Requirements](#important-test-requirements):
 
 ```bash
-# Terminal 1: Start server
-npm run dev
-
-# Terminal 2: Run tests
-npm test
+npm run test:all app
 
 # Or run only unit tests (no server needed)
 npm run test:unit

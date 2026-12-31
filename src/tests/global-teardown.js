@@ -1,6 +1,6 @@
 /**
  * Jest globalTeardown — tears down the Docker SSH fixture started by
- * global-setup.js if we started it.
+ * global-setup.js, or stops the built-in SSH server, if we started it.
  */
 
 const { execSync } = require('child_process');
@@ -21,6 +21,7 @@ function hasDockerCompose() {
 }
 
 async function globalTeardown() {
+  if (globalThis.__builtInSshServer) await globalThis.__builtInSshServer.stop();
   if (process.env._SSHIFT_TEST_FIXTURE_STARTED !== '1') return;
   const compose = hasDockerCompose();
   if (!compose) return;

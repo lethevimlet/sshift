@@ -1,0 +1,2 @@
+# The tests read the sources, and shell scripts need these line ends on every platform.
+* text=auto eol=lf

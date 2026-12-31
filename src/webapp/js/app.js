@@ -8497,6 +8497,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
     // for the initial connection, then immediately resized via ssh-resize
     // after terminal is fitted)
     const connectionData = {
+      name, // the server gives it to other browsers and after a reload
       host,
       port,
       username,
@@ -8967,7 +8968,8 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
         setTimeout(() => this.initTerminal(sessionId, retryCount + 1), 100);
         return;
       } else {
-        console.error('[SSHIFT] Container failed to become visible after 10 attempts, retrying...');
+        // Normal for a tab in the background: its output waits in writeChunks.
+        console.warn('[SSHIFT] Container not visible after 10 attempts, retrying...');
         // Don't show a toast — the terminal will initialize on the next resize
         // or when the tab becomes active. Showing a toast is disruptive and confusing.
         setTimeout(() => this.initTerminal(sessionId, 0), 500);
@@ -9811,7 +9813,8 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
         }
         console.log('[SSHIFT] Terminal focused after connection');
       } else {
-        console.error('[SSHIFT] No terminal in session!');
+        // The tab went to the background before initTerminal could run.
+        console.warn('[SSHIFT] No terminal in session yet:', data.sessionId);
       }
     } else {
       console.error('[SSHIFT] Session not found:', data.sessionId);
@@ -10678,7 +10681,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
     document.body.appendChild(input);
     input.addEventListener('change', (e) => {
       const files = Array.from(e.target.files);
-      document.body.removeChild(input);
+      input.remove();
       if (files.length === 0) return;
       const pathInput = document.querySelector(`#sftp-${sessionId} .sftp-path-input`);
       if (!pathInput) return;
@@ -10686,7 +10689,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
       this.uploadFiles(sessionId, files, dirPath);
     });
     input.addEventListener('cancel', () => {
-      document.body.removeChild(input);
+      input.remove();
     });
     input.click();
   }
@@ -12292,20 +12295,22 @@ async syncTabsFromServer(...args) {
     document.body.appendChild(menu);
     this._clampMenuToViewport(menu);
 
-    // Close menu when clicking outside
-    const closeMenu = (e) => {
-      if (!menu.contains(e.target)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        menu.remove();
-        document.removeEventListener('click', closeMenu, true);
-      }
+    this._closeMenuOnOutsideClick(menu);
+  }
+
+  // The click that closes an open context menu does nothing else.
+  _closeMenuOnOutsideClick(menu) {
+    const close = (e) => {
+      if (menu.contains(e.target)) return;
+      document.removeEventListener('click', close, true);
+      // Already closed by one of its entries: this click is not about it.
+      if (!menu.isConnected) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      menu.remove();
     };
-    
-    // Delay adding the listener to prevent immediate close
-    setTimeout(() => {
-      document.addEventListener('click', closeMenu, true); // Use capture phase
-    }, 100);
+    // Not at once, or the click that opened the menu would close it.
+    setTimeout(() => document.addEventListener('click', close, true), 100);
   }
 
   showFolderContextMenu(folder, bookmarks, event) {
@@ -12369,20 +12374,7 @@ async syncTabsFromServer(...args) {
     document.body.appendChild(menu);
     this._clampMenuToViewport(menu);
 
-    // Close menu when clicking outside
-    const closeMenu = (e) => {
-      if (!menu.contains(e.target)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        menu.remove();
-        document.removeEventListener('click', closeMenu, true);
-      }
-    };
-    
-    // Delay adding the listener to prevent immediate close
-    setTimeout(() => {
-      document.addEventListener('click', closeMenu, true); // Use capture phase
-    }, 100);
+    this._closeMenuOnOutsideClick(menu);
   }
 
   showSFTPContextMenu(file, filePath, sessionId, event) {
@@ -12473,20 +12465,7 @@ async syncTabsFromServer(...args) {
     document.body.appendChild(menu);
     this._clampMenuToViewport(menu);
 
-    // Close menu when clicking outside
-    const closeMenu = (e) => {
-      if (!menu.contains(e.target)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        menu.remove();
-        document.removeEventListener('click', closeMenu, true);
-      }
-    };
-    
-    // Delay adding the listener to prevent immediate close
-    setTimeout(() => {
-      document.addEventListener('click', closeMenu, true); // Use capture phase
-    }, 100);
+    this._closeMenuOnOutsideClick(menu);
   }
 
   renameSFTPItem(oldName, oldPath, sessionId) {
@@ -12655,20 +12634,7 @@ async syncTabsFromServer(...args) {
     document.body.appendChild(menu);
     this._clampMenuToViewport(menu);
 
-    // Close menu when clicking outside
-    const closeMenu = (e) => {
-      if (!menu.contains(e.target)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        menu.remove();
-        document.removeEventListener('click', closeMenu, true);
-      }
-    };
-    
-    // Delay adding the listener to prevent immediate close
-    setTimeout(() => {
-      document.addEventListener('click', closeMenu, true); // Use capture phase
-    }, 100);
+    this._closeMenuOnOutsideClick(menu);
   }
 
   showPasteModal(sessionId) {
@@ -12817,20 +12783,7 @@ async syncTabsFromServer(...args) {
     document.body.appendChild(menu);
     this._clampMenuToViewport(menu);
 
-    // Close menu when clicking outside
-    const closeMenu = (e) => {
-      if (!menu.contains(e.target)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        menu.remove();
-        document.removeEventListener('click', closeMenu, true);
-      }
-    };
-    
-    // Delay adding the listener to prevent immediate close
-    setTimeout(() => {
-      document.addEventListener('click', closeMenu, true); // Use capture phase
-    }, 100);
+    this._closeMenuOnOutsideClick(menu);
   }
 
   startTabRename(sessionId) {

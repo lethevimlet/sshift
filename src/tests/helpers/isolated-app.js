@@ -14,7 +14,8 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const https = require('https');
-const { spawn, execFileSync } = require('child_process');
+const { promisify } = require('util');
+const { spawn, execFile } = require('child_process');
 const puppeteer = require('puppeteer');
 const { startFakeSshServer } = require('./fake-ssh-server');
 
@@ -44,18 +45,23 @@ function answers(url) {
 
 const BROWSER = process.env.E2E_BROWSER || 'chrome';
 
-function launchBrowser() {
+function launchBrowser(downloads) {
   if (BROWSER === 'firefox') {
     return puppeteer.launch({
       browser: 'firefox',
       headless: true,
       acceptInsecureCerts: true,
       // Also use WebGL where there is only a software renderer.
-      extraPrefsFirefox: { 'webgl.force-enabled': true }
+      extraPrefsFirefox: {
+        'webgl.force-enabled': true,
+        'browser.download.folderList': 2,
+        'browser.download.dir': downloads
+      }
     });
   }
   return puppeteer.launch({
     headless: true,
+    downloadBehavior: { policy: 'allow', downloadPath: downloads },
     args: [
       '--no-sandbox', '--disable-setuid-sandbox', '--ignore-certificate-errors',
       // WebGL in software, so the terminals use the renderer users have.
@@ -77,11 +83,14 @@ async function saveArtifacts(browser, log) {
 
 async function startIsolatedApp({ config = {}, withBrowser = true } = {}) {
   const ssh = await startFakeSshServer();
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sshift-e2e-'));
+  const home = fs.mkdtempSync(path.join(process.env.PUPPETEER_TMP_DIR || os.tmpdir(), 'sshift-e2e-'));
   const appDir = path.join(home, 'app');
   const dataDir = path.join(home, 'data');
+  const downloads = path.join(home, 'downloads');
+  fs.mkdirSync(downloads);
   fs.mkdirSync(path.join(dataDir, '.env'), { recursive: true });
-  for (const entry of ['sshift', 'package.json', 'src/server', 'src/webapp', 'plugins']) {
+  // Exactly what the npm package contains.
+  for (const entry of ['package.json', ...require(path.join(ROOT, 'package.json')).files]) {
     fs.cpSync(path.join(ROOT, entry), path.join(appDir, entry), { recursive: true });
   }
   fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(appDir, 'node_modules'), 'junction');
@@ -104,7 +113,9 @@ async function startIsolatedApp({ config = {}, withBrowser = true } = {}) {
     await saveArtifacts(browser, log).catch((err) => console.warn('No artifacts:', err.message));
     if (browser) await browser.close().catch(() => {});
     try {
-      execFileSync(process.execPath, [cli, '--dev', '--stop'], { cwd: appDir, env, stdio: 'ignore' });
+      // Not the sync version: the ended server then stays a zombie, for which
+      // `--stop` waits 10 seconds.
+      await promisify(execFile)(process.execPath, [cli, '--dev', '--stop'], { cwd: appDir, env });
     } finally {
       await ssh.stop();
       // Windows keeps files of a process locked for a moment after its end.
@@ -119,12 +130,12 @@ async function startIsolatedApp({ config = {}, withBrowser = true } = {}) {
       if (child.exitCode !== null || Date.now() > deadline) throw new Error(`sshift did not start:\n${log}`);
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
-    if (withBrowser) browser = await launchBrowser();
+    if (withBrowser) browser = await launchBrowser(downloads);
   } catch (err) {
     await stop();
     throw err;
   }
-  return { url, ssh, browser, stop, log: () => log };
+  return { url, ssh, browser, home, downloads, stop, log: () => log };
 }
 
 module.exports = { startIsolatedApp, BROWSER };

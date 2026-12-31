@@ -1,16 +1,19 @@
 /**
- * SSH server for browser tests, inside the Jest process.
+ * SSH and SFTP server for tests, inside the Jest process.
  *
  * Accepts any login and starts no shell: the test decides what each session
  * prints (`print`) and can read what the browser typed (`received`). Sessions
- * are told apart by user name.
+ * are told apart by user name. With `echo` it prints back what is typed.
+ * All SFTP sessions share the files in `files`.
  */
 const util = require('util');
 if (typeof util.isDate !== 'function') util.isDate = (d) => d instanceof Date;
 const { generateKeyPairSync } = require('crypto');
 const { Server } = require('ssh2');
+const { createFiles, serveSftp } = require('./fake-sftp');
 
-async function startFakeSshServer() {
+async function startFakeSshServer({ echo = false } = {}) {
+  const files = createFiles();
   const sessions = new Map(); // user name -> { stream, received, cols, rows }
   const clients = new Set();
   // Not with the generator of ssh2: some of its keys can't be read back.
@@ -39,10 +42,14 @@ async function startFakeSshServer() {
         session.on('window-change', resize);
         session.on('shell', (ok) => {
           state.stream = ok();
-          state.stream.on('data', (data) => { state.received += data.toString('utf8'); });
+          state.stream.on('data', (data) => {
+            state.received += data.toString('utf8');
+            if (echo) state.stream.write(data.toString('utf8').replace(/\r?\n|\r/g, '\r\n'));
+          });
           sessions.set(user, state);
           state.stream.write(`${user}$ `);
         });
+        session.on('sftp', (ok) => serveSftp(ok(), files));
       });
     });
   });
@@ -53,6 +60,7 @@ async function startFakeSshServer() {
 
   return {
     port: server.address().port,
+    files,
     session: (user) => sessions.get(user),
     print: (user, text) => sessions.get(user).stream.write(text),
     stop: async () => {

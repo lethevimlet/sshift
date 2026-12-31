@@ -4,12 +4,14 @@
  */
 
 const puppeteer = require('puppeteer');
+const { failOnPageErrors } = require('../helpers/page-errors');
 
 // Dev server runs HTTPS by default (example.config.json: enableHttps=true).
 // setup.js sets process.env.SERVER_URL to https://localhost:3000.
 const SERVER_URL = process.env.SERVER_URL || 'https://localhost:3000';
 
 describe('MobileTerminalHandler Integration Tests', () => {
+  const pageErrors = failOnPageErrors();
   jest.setTimeout(30000);
   
   let browser;
@@ -19,11 +21,11 @@ describe('MobileTerminalHandler Integration Tests', () => {
     browser = await puppeteer.launch({
       headless: 'new',
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu', '--ignore-certificate-errors'],
-      timeout: 10000,
+      timeout: 30000,
       ignoreHTTPSErrors: true
     });
 
-  }, 15000);
+  }, 30000);
   
   afterAll(async () => {
     if (browser) {
@@ -32,7 +34,7 @@ describe('MobileTerminalHandler Integration Tests', () => {
   });
   
   beforeEach(async () => {
-    page = await browser.newPage();
+    page = pageErrors.watch(await browser.newPage());
     // Emulate mobile device
     await page.setUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.0 Mobile/15E148 Safari/604.1');
     await page.setViewport({ width: 375, height: 667, isMobile: true, hasTouch: true });

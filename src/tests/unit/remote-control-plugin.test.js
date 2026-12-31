@@ -86,7 +86,10 @@ describe('remote-control plugin', () => {
   });
 
   test('creates a private token and rejects unauthenticated or browser requests', async () => {
-    expect(fs.statSync(path.join(dir, 'remote-control.token')).mode & 0o777).toBe(0o600);
+    // Windows has no such permissions.
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(path.join(dir, 'remote-control.token')).mode & 0o777).toBe(0o600);
+    }
     expect((await request(port, 'GET', '/v1/tabs')).status).toBe(401);
     expect((await request(port, 'GET', '/v1/tabs', { token: 'x'.repeat(64) })).status).toBe(401);
     expect((await request(port, 'GET', '/v1/tabs', { token, origin: 'http://evil.example' })).status).toBe(403);
