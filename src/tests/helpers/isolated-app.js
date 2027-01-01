@@ -22,15 +22,18 @@ const { startFakeSshServer } = require('./fake-ssh-server');
 
 const ROOT = path.join(__dirname, '..', '..', '..');
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
+// Not one that the system chooses: until the server uses it, the system can give
+// it to another test or connection too. It takes its own from 32768 upwards.
+async function freePort() {
+  for (;;) {
+    const port = 20000 + Math.floor(Math.random() * 12000);
+    const isFree = await new Promise((resolve) => {
+      const probe = net.createServer();
+      probe.once('error', () => resolve(false));
+      probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
     });
-  });
+    if (isFree) return port;
+  }
 }
 
 function answers(url) {

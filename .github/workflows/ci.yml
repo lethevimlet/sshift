@@ -121,16 +121,6 @@ jobs:
       - name: Install dependencies
         run: sfw pnpm install --frozen-lockfile
 
-      # With a hardware keyboard connected iOS shows none on the screen. Every
-      # simulated phone has its own setting, which wins over the general one.
-      - name: Prepare Safari and the simulator
-        run: |
-          sudo safaridriver --enable
-          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
-          for phone in $(xcrun simctl list devices available | grep iPhone | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}'); do
-            defaults write com.apple.iphonesimulator DevicePreferences -dict-add "$phone" '<dict><key>ConnectHardwareKeyboard</key><false/></dict>'
-          done
-
       - name: Run the tests
         run: node src/tests/run-all.js iphone
 

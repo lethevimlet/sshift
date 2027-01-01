@@ -14070,8 +14070,12 @@ async syncTabsFromServer(...args) {
         throw new Error(error.error || `Update check failed with status ${response.status}`);
       }
     } catch (error) {
-      console.error('Failed to check for updates:', error);
-      if (manual) {
+      // In the background it is no error: a reload can cut it off, or there is
+      // no internet. It is tried again later.
+      if (!manual) {
+        console.warn('Could not check for updates:', error);
+      } else {
+        console.error('Failed to check for updates:', error);
         this.showToast('Failed to check for updates', 'error');
       }
     }

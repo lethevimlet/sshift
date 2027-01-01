@@ -166,21 +166,22 @@ WebGL tests (headless Firefox has no WebGL without a graphics driver).
 - `npm run test:all android` downloads the Android emulator once (2 GB, to
   `~/Android/Sdk` or `$ANDROID_HOME`) and needs about 3 GB of free memory. It
   uses its own phone and adb server and removes them again
-- `npm run test:all iphone` needs macOS with Xcode. Run
-  `sudo safaridriver --enable` once, and turn off I/O > Keyboard > Connect
-  Hardware Keyboard in the Simulator, for the newest iPhone in its list. A new
-  simulator keeps a small computer busy for minutes, and Safari can't be driven
-  until that is over, so the tests wait for it. Simulator can connect a hardware
-  keyboard although that is off. The tests try the keyboard in a plain text
-  field first, and use that menu when none opens (macOS may ask to allow it).
-  When Safari still doesn't start, or no keyboard opens, `E2E_ARTIFACTS` also
-  gets what the phone showed and logged (`safari-start-*`, `no-keyboard.*`)
+- `npm run test:all iphone` needs macOS with Xcode. It starts the newest iPhone
+  in the simulator's list and uses Safari like a person does. Apple's
+  `safaridriver` can't be used: in a window that it controls Safari opened no
+  keyboard. Instead
+  [WebDriverAgent](https://github.com/appium/WebDriverAgent) touches the screen
+  (downloaded for each run, its checksum is in `helpers/iphone.js`; `WDA_APP`
+  uses your own build), and a script that `helpers/page-link.js` adds to the page
+  runs the checks in it
+- A new simulator keeps a small computer busy for minutes, so the tests wait
+  until that is over. When something doesn't start, or no keyboard opens,
+  `E2E_ARTIFACTS` also gets what the phone showed and logged
+  (`webdriveragent-*`, `safari-*`, `no-keyboard.*`)
+- `tests/browser/iphone-helper.test.js` checks how the iPhone is used without a
+  Mac, with Chrome in place of the phone
 - `E2E_ARTIFACTS=<folder>` keeps a screenshot of each test. For the iPhone also
-  the logs of safaridriver, and which touches and clicks reached the page
-  (`*.events.txt`)
-- Up to iOS 26.5 safaridriver leaves the finger on the screen until its next
-  command ([WebKit bug 319610](https://bugs.webkit.org/show_bug.cgi?id=319610)),
-  which made every tap a long press. `helpers/iphone.js` sends that command
+  which touches and clicks reached the page (`*.events.txt`)
 - The letters in the terminal look broken or are missing in the emulator's
   screenshots. That is its software graphics driver (it changes with
   `hw.gpu.mode`), so these tests can't judge how text is drawn
@@ -235,6 +236,8 @@ The integration and browser tests log in to the OpenSSH container in
 - `tests/helpers/page-errors.js` - Fails a test on errors in its pages
 - `tests/helpers/android-phone.js`, `android-emulator.js` - Chrome on an Android emulator
 - `tests/helpers/iphone.js` - Safari in the iPhone simulator
+- `tests/helpers/page-link.js` - Runs code in a page of a browser that nothing drives
+- `tests/helpers/fake-iphone.js` - Chrome in place of the iPhone, to check `iphone.js` without a Mac
 - `tests/run-all.js` - Runs every suite (`npm run test:all`)
 - `tests/setup.js` - Jest setup configuration
 

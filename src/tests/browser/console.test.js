@@ -76,6 +76,22 @@ describe('Browser Console Tests', () => {
       }
     });
 
+    // A reload cuts off a check that is running (Firefox reports that).
+    test('an update check that fails is only an error when somebody asked for it', async () => {
+      await page.goto(SERVER_URL, { waitUntil: 'networkidle2', timeout: 10000 });
+      const toastAfterCheck = (manual) => page.evaluate(async (asked) => {
+        window.fetch = () => Promise.reject(new TypeError('NetworkError'));
+        await window.app.checkForUpdates(asked);
+        return document.body.textContent.includes('Failed to check for updates');
+      }, manual);
+
+      expect(await toastAfterCheck(false)).toBe(false);
+      expect(consoleMessages.filter(({ type }) => type === 'error')).toEqual([]);
+
+      pageErrors.expectError(/Failed to check for updates/);
+      expect(await toastAfterCheck(true)).toBe(true);
+    });
+
     test('should not have console errors on page load', async () => {
       await page.goto(SERVER_URL, { waitUntil: 'networkidle2', timeout: 10000 });
       await sleep(2000);

@@ -20,6 +20,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 describe(`on a phone (${PHONE})`, () => {
   let app;
   let phone;
+  let site; // address of the app on the phone
   let user;
   let count = 0;
 
@@ -28,14 +29,13 @@ describe(`on a phone (${PHONE})`, () => {
     app = await startIsolatedApp({ withBrowser: false, config: { enableHttps: PHONE !== 'iphone' } });
     phone = await startPhone();
     try {
-      await phone.open(app.url);
+      site = await phone.open(app.url) || app.url;
     } catch (err) {
       await keepScreenshot('the page does not open').catch(() => {});
       throw err;
     }
     // Also here, as the first one can take over a minute on a busy computer.
     await keepScreenshot('the page');
-    await until(() => phone.evaluate(() => !!(window.app && window.app._initReady && window.app.socket.connected)));
   }, 40 * 60000); // a new simulator on a small computer is slow
 
   afterAll(async () => {
@@ -46,6 +46,8 @@ describe(`on a phone (${PHONE})`, () => {
   // Every test has its own SSH tab, with the keyboard closed.
   beforeEach(async () => {
     user = `user${++count}`;
+    // Here, as the iPhone opens the page again after a link.
+    await until(() => phone.evaluate(() => !!(window.app && window.app._initReady && window.app.socket.connected)));
     if (await phone.keyboardOpen()) await phone.hideKeyboard();
     await phone.evaluate((port, name) => {
       window.app.createSSHTab(name, { host: '127.0.0.1', port, username: name, password: 'x', name });
@@ -56,7 +58,7 @@ describe(`on a phone (${PHONE})`, () => {
         session.terminal.buffer.active.getLine(0).translateToString(true).startsWith(`${name}$`);
     }, user));
     await wait(1000);
-  }, 60000);
+  }, 180000);
 
   afterEach(async () => {
     if (!phone) return; // it did not start
@@ -134,20 +136,20 @@ describe(`on a phone (${PHONE})`, () => {
   }
 
   test('a tap on an address opens it in a new tab', async () => {
-    await print(`\r\n${app.url}/css/style.css?address\r\n`);
+    await print(`\r\n${site}/css/style.css?address\r\n`);
 
-    await tap(await locate(`${app.url}/css/style.css?address`));
+    await tap(await locate(`${site}/css/style.css?address`));
 
-    expect(await openedTabs()).toEqual([`${app.url}/css/style.css?address`]);
-  }, 90000);
+    expect(await openedTabs()).toEqual([`${site}/css/style.css?address`]);
+  }, 180000);
 
   test('a tap on a named link opens it without a warning', async () => {
-    await print(`\r\n\x1b]8;;${app.url}/css/style.css?named\x1b\\the manual\x1b]8;;\x1b\\\r\n`);
+    await print(`\r\n\x1b]8;;${site}/css/style.css?named\x1b\\the manual\x1b]8;;\x1b\\\r\n`);
 
     await tap(await locate('the manual'));
 
-    expect(await openedTabs()).toEqual([`${app.url}/css/style.css?named`]);
-  }, 90000);
+    expect(await openedTabs()).toEqual([`${site}/css/style.css?named`]);
+  }, 180000);
 
   test('a long press selects a word, with the keyboard still open and the text in place', async () => {
     await openKeyboardOverText();
@@ -158,7 +160,7 @@ describe(`on a phone (${PHONE})`, () => {
     const after = await locate('word75');
     expect({ selected: await selectedText(), keyboardOpen: await phone.keyboardOpen(), moved: Math.round(after.y - word.y) })
       .toEqual({ selected: 'word75', keyboardOpen: true, moved: 0 });
-  }, 90000);
+  }, 180000);
 
   test('a handle can be dragged to select more, and the text copied, without moving the text', async () => {
     await openKeyboardOverText();
@@ -181,7 +183,7 @@ describe(`on a phone (${PHONE})`, () => {
       selected, copied: (await phone.evaluate(() => window.__copied)).trim(),
       keyboardOpen: await phone.keyboardOpen(), moved: Math.round(after.y - word.y)
     }).toEqual({ selected: 'word75 end75', copied: 'word75 end75', keyboardOpen: true, moved: 0 });
-  }, 90000);
+  }, 180000);
 
   test('selecting does not open a keyboard that was closed', async () => {
     await print('\r\nsome words here\r\n');
@@ -195,5 +197,5 @@ describe(`on a phone (${PHONE})`, () => {
 
     expect({ selected: await selectedText(), keyboardOpen: await phone.keyboardOpen() })
       .toEqual({ selected: 'words', keyboardOpen: false });
-  }, 90000);
+  }, 180000);
 });
