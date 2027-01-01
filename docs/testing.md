@@ -170,8 +170,11 @@ WebGL tests (headless Firefox has no WebGL without a graphics driver).
   `sudo safaridriver --enable` once, and turn off I/O > Keyboard > Connect
   Hardware Keyboard in the Simulator, for the newest iPhone in its list. A new
   simulator keeps a small computer busy for minutes, and Safari can't be driven
-  until that is over, so the tests wait for it. When Safari still doesn't start,
-  `E2E_ARTIFACTS` also gets what the phone showed and logged (`safari-start-*`)
+  until that is over, so the tests wait for it. Simulator can connect a hardware
+  keyboard although that is off. The tests try the keyboard in a plain text
+  field first, and use that menu when none opens (macOS may ask to allow it).
+  When Safari still doesn't start, or no keyboard opens, `E2E_ARTIFACTS` also
+  gets what the phone showed and logged (`safari-start-*`, `no-keyboard.*`)
 - `E2E_ARTIFACTS=<folder>` keeps a screenshot of each test. For the iPhone also
   the logs of safaridriver, and which touches and clicks reached the page
   (`*.events.txt`)

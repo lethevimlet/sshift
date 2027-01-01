@@ -5,7 +5,8 @@
  *
  * Needs `sudo safaridriver --enable` once, and in the Simulator app I/O >
  * Keyboard > Connect Hardware Keyboard off (otherwise iOS shows no keyboard).
- * That is a setting of each simulated phone.
+ * That is a setting of each simulated phone. `showKeyboard` checks that it
+ * works, and otherwise uses that menu.
  */
 const fs = require('fs');
 const os = require('os');
@@ -15,6 +16,8 @@ const { spawn, ...childProcess } = require('child_process');
 const { Builder, Capabilities } = require('selenium-webdriver');
 const { Pointer } = require('selenium-webdriver/lib/input');
 const { freePort } = require('./isolated-app');
+
+const KEYBOARD_WAIT = Number(process.env.PHONE_KEYBOARD_WAIT) || 20000; // shorter in the test of this file
 
 const execFile = promisify(childProcess.execFile);
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -110,6 +113,32 @@ async function saveStartProblem(udid, name) {
   fs.writeFileSync(path.join(folder, `${name}.log`), log);
 }
 
+// Uses the menu I/O > Keyboard of the Simulator app. Needs the permission to
+// control the computer (Accessibility), which GitHub's computers give.
+async function clickKeyboardMenu(name, clicks) {
+  const { stdout } = await execFile('osascript', ['-e', `
+    tell application "System Events" to tell process "Simulator"
+      set frontmost to true
+      set entry to menu item "${name}" of menu 1 of menu item "Keyboard" of menu 1 of menu bar item "I/O" of menu bar 1
+      set wasOn to (value of attribute "AXMenuItemMarkChar" of entry) is not missing value
+      ${clicks}
+      return "${name} was " & wasOn
+    end tell`], { timeout: 60000 });
+  return stdout.trim();
+}
+
+// What to try, in this order, when iOS shows no keyboard. Switching the
+// hardware keyboard on and off again also helps when only the menu says "off".
+const KEYBOARD_FIXES = [
+  () => clickKeyboardMenu('Connect Hardware Keyboard', `
+      if not wasOn then
+        click entry
+        delay 2
+      end if
+      click entry`),
+  () => clickKeyboardMenu('Toggle Software Keyboard', 'click entry')
+];
+
 // Runs in the page. Keeps the errors, and which touches and clicks arrived, so
 // that a failed test shows whether the phone or the app ignored a tap.
 function watchPage() {
@@ -204,7 +233,10 @@ async function startIphone() {
     safaridriver = await startSafaridriver();
     await simctl(['bootstatus', device.udid, '-b'], { timeout: 10 * 60000 });
     // On a new phone an introduction covers the keyboard the first time.
-    await simctl(['spawn', device.udid, 'defaults', 'write', 'com.apple.keyboard.preferences', 'DidShowContinuousPathIntroduction', '-int', '1']);
+    const setKeyboard = (...setting) => simctl(['spawn', device.udid, 'defaults', 'write', 'com.apple.keyboard.preferences', ...setting]);
+    await setKeyboard('DidShowContinuousPathIntroduction', '-int', '1');
+    // Not hidden because of a hardware keyboard.
+    await setKeyboard('AutomaticMinimizationEnabled', '-bool', 'false');
     await launchSafari();
     await waitUntilCalm(calmBy);
     driver = await startSafari();
@@ -256,6 +288,48 @@ async function startIphone() {
     throw new Error('No touch reaches the page');
   }
 
+  const keyboardOpen = async () => fullHeight - await evaluate(() => window.visualViewport.height) > 150;
+  async function keyboardBecomes(open) {
+    for (const deadline = Date.now() + KEYBOARD_WAIT; Date.now() < deadline; await wait(500)) {
+      if (await keyboardOpen() === open) return true;
+    }
+    return false;
+  }
+
+  // Simulator sometimes connects a hardware keyboard although its settings say
+  // no, and no app can open the one on the screen then. So try it in a plain
+  // text field that covers the page, before the tests blame the app.
+  async function showKeyboard() {
+    await evaluate(() => {
+      const field = document.createElement('textarea');
+      field.id = 'keyboard-check';
+      field.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:2147483647;font-size:16px';
+      document.body.append(field);
+    });
+    const opens = async () => {
+      await aim();
+      const { x, y } = await evaluate(() => ({ x: window.innerWidth / 2, y: window.innerHeight / 3 }));
+      await finger({ x: x + aimed.x, y: y + aimed.y }, 0);
+      const open = await keyboardBecomes(true);
+      await evaluate(() => { document.activeElement.blur(); });
+      if (open && !await keyboardBecomes(false)) throw new Error('The keyboard of the simulator does not close');
+      await wait(1000);
+      return open;
+    };
+    let works = await opens();
+    for (const fix of KEYBOARD_FIXES) {
+      if (works) break;
+      say(`No keyboard on the screen. ${await fix().catch((err) => `The menu failed: ${err.message}`)}`);
+      works = await opens();
+    }
+    if (!works) {
+      await saveStartProblem(device.udid, 'no-keyboard');
+      throw new Error('The simulator shows no keyboard, not even for a plain text field');
+    }
+    say('The keyboard opens');
+    await evaluate(() => { document.getElementById('keyboard-check').remove(); });
+  }
+
   return {
     evaluate,
     stop,
@@ -263,6 +337,7 @@ async function startIphone() {
       await driver.get(url);
       fullHeight = await evaluate(watchPage);
       await aim();
+      await showKeyboard();
     },
     takeEvents: () => evaluate(() => window.__events.splice(0)),
     takeErrors: () => evaluate(() => window.__errors.splice(0)),
@@ -273,7 +348,7 @@ async function startIphone() {
       const onScreen = ({ x, y }) => ({ x: x + aimed.x, y: y + aimed.y });
       await finger(onScreen(from), hold, to && onScreen(to));
     },
-    keyboardOpen: async () => fullHeight - await evaluate(() => window.visualViewport.height) > 150,
+    keyboardOpen,
     // The same as "Done" above the keyboard, which safaridriver can't touch.
     async hideKeyboard() {
       await evaluate(() => { document.activeElement.blur(); });
