@@ -20,9 +20,11 @@ describe('the iPhone helper', () => {
   let site;
   let phone;
   let loads;
+  let script; // of the page
 
   beforeEach(async () => {
     loads = [];
+    script = '';
     process.env.WDA_APP = 'WebDriverAgentRunner-Runner.app';
     process.env.PHONE_KEYBOARD_WAIT = '3000';
     process.env.E2E_ARTIFACTS = '';
@@ -34,7 +36,7 @@ describe('the iPhone helper', () => {
       res.end(req.url === '/' ? `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width"></head><body style="margin:0">
         <input id="field" style="position:absolute;left:10px;top:20px;width:100px;height:30px">
         <a href="/new" target="_blank" style="position:absolute;left:10px;top:100px;width:100px;height:30px">new</a>
-        <a href="/same" style="position:absolute;left:10px;top:200px;width:100px;height:30px">same</a>` : 'another page');
+        <a href="/same" style="position:absolute;left:10px;top:200px;width:100px;height:30px">same</a><script>${script}</script>` : 'another page');
     });
     await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve));
   });
@@ -84,6 +86,21 @@ describe('the iPhone helper', () => {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     expect(await phone.openedTabs()).toEqual([`${address}/same in the same tab`]);
     expect(loads.filter((url) => url === '/')).toHaveLength(3);
+  });
+
+  // As the app does when it restores its tabs.
+  test('a keyboard that opens while the page is opened again is noticed', async () => {
+    await openPhone();
+    script = "addEventListener('load', () => setTimeout(() => document.getElementById('field').focus(), 300))";
+
+    await phone.touch({ x: 50, y: 115 });
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await phone.openedTabs();
+
+    await phone.evaluate(() => new Promise((resolve) => setTimeout(resolve, 1000)));
+    expect(await phone.keyboardOpen()).toBe(true);
+    await phone.hideKeyboard();
+    expect(await phone.keyboardOpen()).toBe(false);
   });
 
   test('errors in the page are reported', async () => {

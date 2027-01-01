@@ -48,7 +48,6 @@ describe(`on a phone (${PHONE})`, () => {
     user = `user${++count}`;
     // Here, as the iPhone opens the page again after a link.
     await until(() => phone.evaluate(() => !!(window.app && window.app._initReady && window.app.socket.connected)));
-    if (await phone.keyboardOpen()) await phone.hideKeyboard();
     await phone.evaluate((port, name) => {
       window.app.createSSHTab(name, { host: '127.0.0.1', port, username: name, password: 'x', name });
     }, app.ssh.port, user);
@@ -58,6 +57,8 @@ describe(`on a phone (${PHONE})`, () => {
         session.terminal.buffer.active.getLine(0).translateToString(true).startsWith(`${name}$`);
     }, user));
     await wait(1000);
+    // Not earlier, as the iPhone can open it for the new terminal.
+    if (await phone.keyboardOpen()) await closeKeyboard();
   }, 180000);
 
   afterEach(async () => {
@@ -82,6 +83,12 @@ describe(`on a phone (${PHONE})`, () => {
       if (Date.now() > deadline) throw new Error(`Waited too long for ${what}`);
       await wait(250);
     }
+  }
+
+  async function closeKeyboard() {
+    await phone.hideKeyboard();
+    await until(async () => !await phone.keyboardOpen(), 'the keyboard to close');
+    await wait(1500);
   }
 
   async function print(text) {
@@ -189,9 +196,7 @@ describe(`on a phone (${PHONE})`, () => {
     await print('\r\nsome words here\r\n');
     await tap(await locate('words'));
     await until(() => phone.keyboardOpen(), 'the keyboard');
-    await phone.hideKeyboard();
-    await until(async () => !await phone.keyboardOpen(), 'the keyboard to close');
-    await wait(1500);
+    await closeKeyboard();
 
     await longPress(await locate('words'));
 

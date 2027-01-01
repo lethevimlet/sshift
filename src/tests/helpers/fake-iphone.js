@@ -19,6 +19,7 @@ async function startFakeIphone({ keyboard = true, failures = 0 } = {}) {
   const failed = {};
   let agent = null;
   let front = null; // the page on the screen
+  let touchedBefore = false;
   const fail = (what) => {
     failed[what] = (failed[what] || 0) + 1;
     if (failed[what] <= failures) throw new Error(`${what} does not start`);
@@ -29,23 +30,25 @@ async function startFakeIphone({ keyboard = true, failures = 0 } = {}) {
     await page.setViewport(SCREEN);
     if (!keyboard) return;
     await page.exposeFunction('__keyboard', (open) => page.setViewport({ ...SCREEN, height: SCREEN.height - (open ? 300 : 0) }));
-    await page.evaluateOnNewDocument(() => {
+    await page.evaluateOnNewDocument((mayOpenItself) => {
       const isField = (element) => element && element.matches('input, textarea');
       let open = false;
       let touched = -Infinity;
       window.addEventListener('touchend', () => { touched = performance.now(); }, true);
       const show = (wanted) => setTimeout(() => {
-        // As on iOS, only a touch opens it, not a page that sets the focus itself.
+        // As on iOS: on the first page only a touch opens it. A page that is
+        // loaded after that also opens it by setting the focus itself.
         open = !!isField(document.activeElement) && (open || wanted);
         window.__keyboard(open);
       }, 50);
-      document.addEventListener('focusin', () => show(performance.now() - touched < 100));
+      document.addEventListener('focusin', () => show(mayOpenItself || performance.now() - touched < 100));
       document.addEventListener('focusout', () => show(false));
       new MutationObserver(() => show(false)).observe(document, { childList: true, subtree: true });
-    });
+    }, touchedBefore);
   }
 
   async function touch([{ actions }]) {
+    touchedBefore = true;
     const finger = await front.createCDPSession();
     const send = (type, spot) => finger.send('Input.dispatchTouchEvent', {
       type, touchPoints: spot ? [{ x: spot.x, y: spot.y - BAR }] : []

@@ -213,7 +213,6 @@ async function startIphone() {
       await wait(250);
     }
     await hideKeyboard(); // also waits until Safari's own bars stay where they are
-    fullHeight = await evaluate(() => window.visualViewport.height);
     aimed = { view: null, x: 0, y: 0 };
   }
 
@@ -286,6 +285,9 @@ async function startIphone() {
     async open(url) {
       link = await linkPage(url);
       await openPage();
+      // Only now: a page that is opened again can open the keyboard itself, when
+      // the app gives a terminal the focus.
+      fullHeight = await evaluate(() => window.visualViewport.height);
       await checkKeyboard();
       return link.url;
     },
