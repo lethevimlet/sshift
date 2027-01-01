@@ -4,6 +4,7 @@
  */
 
 const puppeteer = require('puppeteer');
+const { failOnPageErrors } = require('../helpers/page-errors');
 
 const BASE_URL = process.env.SERVER_URL || 'http://localhost:3000';
 
@@ -15,6 +16,7 @@ function sleep(ms) {
 }
 
 describe('Layout Synchronization Tests', () => {
+  const pageErrors = failOnPageErrors();
   // Increase timeout for browser tests
   jest.setTimeout(60000);
 
@@ -39,8 +41,8 @@ describe('Layout Synchronization Tests', () => {
   });
 
   beforeEach(async () => {
-    page1 = await browser.newPage();
-    page2 = await browser.newPage();
+    page1 = pageErrors.watch(await browser.newPage());
+    page2 = pageErrors.watch(await browser.newPage());
     
     // Set viewport
     await page1.setViewport({ width: 1280, height: 800 });

@@ -10,7 +10,7 @@
 # the integration-test fixture container which is destroyed at the end
 # of the test run. No real workload ever lands here.
 
-FROM lscr.io/linuxserver/openssh-server:9.7_p1-r0-ls29
+FROM lscr.io/linuxserver/openssh-server:version-9.7_p1-r4
 
 # LinuxServer image reads these env vars at first-boot:
 #   USER_PASSWORD — login password for the user account

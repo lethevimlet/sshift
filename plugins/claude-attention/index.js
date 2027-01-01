@@ -83,6 +83,9 @@
  *                                 output arrived within this window (default: 2000)
  *   - workStaleMs: number       - A screen with no output at all for this long is
  *                                 never considered working (default: 60000)
+ *   - promptGraceMs: number     - A tab left within this time after sending a
+ *                                 prompt still flashes when that run ends, even if
+ *                                 no work was visible yet (default: 10000)
  *   - workingPatterns: string[] - Regexes replacing the default working indicators
  *   - workingHintPatterns: string[] - Regexes for run hints that count as working
  *                                 even on a quiet screen (default: "esc to interrupt")
@@ -106,6 +109,7 @@ class ClaudeAttentionPlugin {
       appMissLimit: config.appMissLimit || 3,
       spinnerStaleMs: config.spinnerStaleMs || 2000,
       workStaleMs: config.workStaleMs || 60000,
+      promptGraceMs: config.promptGraceMs || 10000,
     };
 
     // App signatures. Claude Code's welcome box scrolls away in long
@@ -215,6 +219,8 @@ class ClaudeAttentionPlugin {
         // like a new working episode and the tab flashed again although
         // nothing was asked.
         armed: true,
+        promptSentAt: 0,          // a prompt was sent whose work hasn't started
+        seenAt: 0,                // last time a client had the tab on screen
       });
     }
     return this._sessionState.get(sessionId);
@@ -319,6 +325,7 @@ class ClaudeAttentionPlugin {
     s.working = true;
     s.workEpisode = true;
     s.pendingAttention = false;
+    s.promptSentAt = 0;
     s.lastWorkSignalAt = Date.now();
     // Re-evaluate as soon as the idle threshold could be met, so the flash
     // doesn't wait for the next periodic check (up to checkInterval later).
@@ -327,6 +334,29 @@ class ClaudeAttentionPlugin {
       this._idleTimers.delete(sessionId);
       this._evaluate(sessionId);
     }, this.config.idleThreshold + 100));
+  }
+
+  // Working indicator in the footer region, in two tiers:
+  //    - a run hint ("esc to interrupt") is unambiguous and counts even
+  //      on a completely quiet screen;
+  //    - a bare spinner glyph only counts while output is actually
+  //      flowing. A spinner that animates always produces output, so a
+  //      glyph with a quiet stream is a LEFTOVER (the finished status
+  //      line pushed up by a dialog, a braille graph, a progress bar).
+  //      Treating those as "still working" is what kept sessions
+  //      pinned in the working state and swallowed the flash.
+  _isWorking(s, footer, now) {
+    const hintVisible = footer.some(line => this._matchesAny(this._workingHintPatterns, line));
+    const glyphVisible = !hintVisible &&
+      footer.some(line => this._matchesAny(this._workingPatterns, line));
+    const spinnerLive = (now - s.lastOutputAt) < this.config.spinnerStaleMs;
+    // Last resort against a permanently stuck "working" state: a run that
+    // is really in progress keeps repainting its elapsed-time counter, so
+    // a screen that has produced NOTHING for workStaleMs is showing a
+    // leftover, not a live run.
+    const outputStale = (now - s.lastOutputAt) > this.config.workStaleMs;
+    return s.appVisible && !outputStale &&
+      (hintVisible || (glyphVisible && spinnerLive));
   }
 
   // Core evaluation: reads the live viewport and drives the state machine.
@@ -356,29 +386,9 @@ class ClaudeAttentionPlugin {
       }
     }
 
-    // 2) Working indicator in the footer region, in two tiers:
-    //      - a run hint ("esc to interrupt") is unambiguous and counts even
-    //        on a completely quiet screen;
-    //      - a bare spinner glyph only counts while output is actually
-    //        flowing. A spinner that animates always produces output, so a
-    //        glyph with a quiet stream is a LEFTOVER (the finished status
-    //        line pushed up by a dialog, a braille graph, a progress bar).
-    //        Treating those as "still working" is what kept sessions
-    //        pinned in the working state and swallowed the flash.
+    // 2) Working indicator in the footer region (see _isWorking).
     const footer = viewport.slice(-this.config.footerLines);
-    const hintVisible = footer.some(line => this._matchesAny(this._workingHintPatterns, line));
-    const glyphVisible = !hintVisible &&
-      footer.some(line => this._matchesAny(this._workingPatterns, line));
-    const spinnerLive = (now - s.lastOutputAt) < this.config.spinnerStaleMs;
-    // Last resort against a permanently stuck "working" state: a run that
-    // is really in progress keeps repainting its elapsed-time counter, so
-    // a screen that has produced NOTHING for workStaleMs is showing a
-    // leftover, not a live run.
-    const outputStale = (now - s.lastOutputAt) > this.config.workStaleMs;
-    const workingVisible = s.appVisible && !outputStale &&
-      (hintVisible || (glyphVisible && spinnerLive));
-
-    if (workingVisible) {
+    if (this._isWorking(s, footer, now)) {
       const wasFlashing = this._flashing.get(sessionId) || s.pendingAttention;
       this._markWorking(s, sessionId);
       // Working resumed — anything currently flashing is stale.
@@ -392,6 +402,9 @@ class ClaudeAttentionPlugin {
     if (s.workEpisode && (now - s.lastWorkSignalAt) >= this.config.idleThreshold) {
       s.workEpisode = false;
       s.working = false;
+      // Nothing was printed since the tab was last on screen, so the end
+      // of this run has been seen.
+      if (s.lastOutputAt <= s.seenAt) s.armed = false;
       s.pendingAttention = true;
       this._startFlash(sessionId, { force: true });
       return;
@@ -458,23 +471,36 @@ class ClaudeAttentionPlugin {
     this._scheduleEvaluate(sessionId);
   }
 
-  // True for input the user actually typed. Terminal-generated reports
-  // (focus in/out when the tab gains or loses focus, mouse wheel/click
-  // reports) are not a prompt and must not re-arm the flash.
-  _isTypedInput(data) {
-    if (typeof data !== 'string') return !!data;
-    const rest = data
+  // Input without the reports the terminal sends by itself: focus in/out
+  // when the tab gains or loses focus, mouse wheel/click reports.
+  _withoutReports(data) {
+    return data
       .replace(/\x1b\[[IO]/g, '')
       .replace(/\x1b\[<\d+;\d+;\d+[Mm]/g, '')
       .replace(/\x1b\[M[\s\S]{3}/g, '');
-    return rest.length > 0;
+  }
+
+  // Only text and Enter can be a prompt. Arrows, Page Up and the like,
+  // Escape and Ctrl combinations are for looking around or stopping.
+  // (Sequences ending in "u" are modified keys such as Shift+Enter.)
+  _isPromptInput(keys) {
+    const text = keys
+      .replace(/\x1b\[[0-9;?]*[@-tv-~]/g, '')
+      .replace(/\x1bO[A-Za-z]/g, '')
+      .replace(/\x1b[^\r\n]/g, ''); // Alt+key
+    return /[\r\n]|[^\x00-\x1f\x7f]/.test(text);
   }
 
   onUserInput(sessionId, data) {
     const s = this._getSessionState(sessionId);
-    if (data !== undefined && !this._isTypedInput(data)) return;
-    s.armed = true;
+    const keys = typeof data === 'string' ? this._withoutReports(data) : '\r';
+    if (!keys) return;
     s.lastUserInputAt = Date.now();
+    if (this._isPromptInput(keys)) {
+      s.armed = true;
+      // Enter sends a prompt; a digit, y or n answers a dialog by itself.
+      s.promptSentAt = /[\r\n]|^[0-9yn]$/i.test(keys) ? s.lastUserInputAt : 0;
+    }
     // The user is here — stop flashing and hold off for a while. The
     // current episode is dropped as well: if the agent really is working,
     // its next spinner frame re-arms it within milliseconds, and if the
@@ -485,13 +511,25 @@ class ClaudeAttentionPlugin {
     this._stopFlash(sessionId, { cooldown: true });
   }
 
-  // A client reported the user is looking at this tab.
+  // A client reported that the user is looking at this tab, or was until now.
   // Once the result has been seen, stay quiet until the next prompt. A tab
   // viewed while the agent is still working stays armed so the finish of
-  // that run is still announced.
+  // that run is still announced, and so does one that was left right after
+  // sending a prompt, before the agent showed any work.
   onSessionFocus(sessionId) {
     const s = this._getSessionState(sessionId);
-    if (!s.workEpisode) s.armed = false;
+    const now = Date.now();
+    s.seenAt = now;
+    if (s.workEpisode) {
+      // The run may have ended moments ago: idleThreshold hasn't passed
+      // yet, but the user has already seen the result.
+      const viewport = this._getViewportLines(sessionId);
+      if (viewport && !this._isWorking(s, viewport.slice(-this.config.footerLines), now)) {
+        s.workEpisode = false;
+        s.working = false;
+      }
+    }
+    if (!s.workEpisode && now - s.promptSentAt > this.config.promptGraceMs) s.armed = false;
     this._stopFlash(sessionId, { cooldown: true });
   }
 

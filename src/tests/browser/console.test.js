@@ -4,6 +4,7 @@
  */
 
 const puppeteer = require('puppeteer');
+const { failOnPageErrors } = require('../helpers/page-errors');
 const { sleep } = require('../helpers/test-utils');
 
 const SERVER_URL = process.env.SERVER_URL || 'http://localhost:3000';
@@ -21,6 +22,7 @@ const SKIP_SSH_TESTS = process.env.SKIP_SSH_TESTS === 'true' || !process.env.TES
 const describeSSH = SKIP_SSH_TESTS ? describe.skip : describe;
 
 describe('Browser Console Tests', () => {
+  const pageErrors = failOnPageErrors();
   // Increase timeout for browser tests
   jest.setTimeout(60000);
 
@@ -52,7 +54,7 @@ describe('Browser Console Tests', () => {
 
   describe('Page Load Console Errors', () => {
     beforeEach(async () => {
-      page = await browser.newPage();
+      page = pageErrors.watch(await browser.newPage());
       
       // Collect console messages
       page.on('console', msg => {
@@ -72,6 +74,22 @@ describe('Browser Console Tests', () => {
       if (page) {
         await page.close();
       }
+    });
+
+    // A reload cuts off a check that is running (Firefox reports that).
+    test('an update check that fails is only an error when somebody asked for it', async () => {
+      await page.goto(SERVER_URL, { waitUntil: 'networkidle2', timeout: 10000 });
+      const toastAfterCheck = (manual) => page.evaluate(async (asked) => {
+        window.fetch = () => Promise.reject(new TypeError('NetworkError'));
+        await window.app.checkForUpdates(asked);
+        return document.body.textContent.includes('Failed to check for updates');
+      }, manual);
+
+      expect(await toastAfterCheck(false)).toBe(false);
+      expect(consoleMessages.filter(({ type }) => type === 'error')).toEqual([]);
+
+      pageErrors.expectError(/Failed to check for updates/);
+      expect(await toastAfterCheck(true)).toBe(true);
     });
 
     test('should not have console errors on page load', async () => {
@@ -118,7 +136,7 @@ describe('Browser Console Tests', () => {
 
   describeSSH('SSH Connection Console Errors', () => {
     beforeEach(async () => {
-      page = await browser.newPage();
+      page = pageErrors.watch(await browser.newPage());
       
       page.on('console', msg => {
         consoleMessages.push({
@@ -148,6 +166,7 @@ describe('Browser Console Tests', () => {
       
       // Fill in connection form
       await page.type('#connHost', TEST_CONFIG.host);
+      await page.$eval('#connPort', (field, port) => { field.value = port; }, TEST_CONFIG.port);
       await page.type('#connUsername', TEST_CONFIG.username);
       await page.type('#connPassword', TEST_CONFIG.password);
       
@@ -169,7 +188,7 @@ describe('Browser Console Tests', () => {
 
   describeSSH('Terminal State', () => {
     beforeEach(async () => {
-      page = await browser.newPage();
+      page = pageErrors.watch(await browser.newPage());
     });
 
     afterEach(async () => {
@@ -188,6 +207,7 @@ describe('Browser Console Tests', () => {
       
       // Fill in connection form
       await page.type('#connHost', TEST_CONFIG.host);
+      await page.$eval('#connPort', (field, port) => { field.value = port; }, TEST_CONFIG.port);
       await page.type('#connUsername', TEST_CONFIG.username);
       await page.type('#connPassword', TEST_CONFIG.password);
       

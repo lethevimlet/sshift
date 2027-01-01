@@ -10,10 +10,17 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   gitleaks:
     name: Secret scanning
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # gitleaks lists the commits of the pull request
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,82 +31,65 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  install-and-test:
-    name: Install & Test
-    runs-on: ubuntu-latest
+  # The same command as on a developer's computer. It starts an isolated server
+  # (own HOME, data folder and free port), waits for it, runs the tests and
+  # always stops it again. README names Linux, macOS and Windows. The Docker SSH
+  # server only runs on Linux; elsewhere the tests use the one in
+  # src/tests/helpers/fake-ssh-server.js.
+  test:
+    name: Tests (${{ matrix.os }}, ${{ matrix.suites }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, suites: app, browsers: chrome }
+          - { os: ubuntu-latest, suites: chrome, browsers: chrome }
+          - { os: ubuntu-latest, suites: firefox, browsers: firefox }
+          - { os: macos-latest, suites: app chrome, browsers: chrome }
+          - { os: windows-latest, suites: app chrome, browsers: chrome }
+    env:
+      E2E_ARTIFACTS: e2e-artifacts
+      PUPPETEER_CACHE_DIR: ${{ github.workspace }}/.puppeteer
     steps:
       - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+          cache: pnpm
 
-      - uses: pnpm/action-setup@v4
-
+      # Not v1: on Windows it saves the program as `sfw` without .exe, and
+      # PowerShell then skips `sfw pnpm install` without an error.
       - name: Setup Socket Firewall
-        uses: socketdev/action@v1
+        uses: socketdev/action@v1.4.0
         with:
           mode: firewall
+          shims: false # the install below calls sfw itself
 
       - name: Install dependencies
         run: sfw pnpm install --frozen-lockfile
 
-      # pnpm v10 blocks dependency postinstall scripts by default, so
-      # Puppeteer's bundled Chrome never downloads during install. Fetch
-      # it explicitly for the browser test step (cached between runs —
-      # keyed on the lockfile so a puppeteer bump re-downloads).
-      - name: Cache Puppeteer Chrome
+      - name: Cache the browser
         uses: actions/cache@v4
         with:
-          path: ~/.cache/puppeteer
-          key: puppeteer-chrome-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          path: .puppeteer
+          key: puppeteer-${{ matrix.browsers }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
 
-      - name: Install Puppeteer Chrome
-        run: npx puppeteer browsers install chrome
+      # pnpm doesn't run Puppeteer's install script, which would do this.
+      - name: Install the browser
+        run: npx puppeteer browsers install ${{ matrix.browsers }}
 
-      # Jest's globalSetup (src/tests/global-setup.js) boots the
-      # test SSH fixture (docker/test-ssh/docker-compose.yml) before
-      # any tests run, exports TEST_USER/TEST_PASS/TEST_HOST/TEST_PORT,
-      # and globalTeardown tears it down after. The fixture degrades
-      # gracefully (SKIP_SSH_TESTS=true) if Docker isn't available.
-      - name: Run unit tests
-        run: pnpm test:unit
+      - name: Run the tests
+        run: node src/tests/run-all.js ${{ matrix.suites }}
 
-      - name: Start dev server (for integration + browser tests)
-        run: |
-          nohup npm run dev > /tmp/dev-server.log 2>&1 &
-          # Wait for the HTTPS endpoint to respond. The dev server uses
-          # a self-signed cert so we use --insecure; an HTTP 200 (not 301
-          # redirect) confirms HTTPS is up.
-          for i in $(seq 1 30); do
-            code=$(curl -sSk -o /dev/null -w "%{http_code}" https://localhost:3000/ || echo "000")
-            if [ "$code" = "200" ]; then
-              echo "Dev server ready (HTTPS 200) after ${i}s"
-              break
-            fi
-            sleep 1
-          done
-          if [ "$code" != "200" ]; then
-            echo "Dev server failed to come up (last code: $code)"
-            cat /tmp/dev-server.log
-            exit 1
-          fi
-
-      - name: Run integration tests
-        run: pnpm test:integration
-        env:
-          SERVER_URL: https://localhost:3000
-
-      - name: Run browser tests (Puppeteer)
-        run: pnpm test:browser
-        env:
-          SERVER_URL: https://localhost:3000
-          PUPPETEER_EXECUTABLE_PATH: '' # let Puppeteer resolve its bundled Chromium
-
-      - name: Upload dev server logs on failure
+      - name: Upload screenshots and server logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: dev-server-log
-          path: /tmp/dev-server.log
+          name: tests-${{ matrix.os }}-${{ matrix.suites }}
+          path: e2e-artifacts
           if-no-files-found: ignore

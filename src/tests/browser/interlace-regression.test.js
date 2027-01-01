@@ -57,6 +57,7 @@
  */
 
 const puppeteer = require('puppeteer');
+const { failOnPageErrors } = require('../helpers/page-errors');
 const { sleep } = require('../helpers/test-utils');
 
 const BASE_URL = process.env.SERVER_URL || 'https://localhost:3000';
@@ -206,6 +207,7 @@ function failMsg(r, when) {
 }
 
 describeSSH('Interlace / stale-dimension regression (switchTab + split grab)', () => {
+  const pageErrors = failOnPageErrors();
   jest.setTimeout(90000);
 
   let browser;
@@ -216,7 +218,7 @@ describeSSH('Interlace / stale-dimension regression (switchTab + split grab)', (
       headless: 'new',
       args: [
         '--no-sandbox', '--disable-setuid-sandbox',
-        '--use-gl=swiftshader', '--enable-unsafe-swiftshader',
+        '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
         '--ignore-certificate-errors'
       ],
       timeout: 30000,
@@ -227,9 +229,8 @@ describeSSH('Interlace / stale-dimension regression (switchTab + split grab)', (
   afterAll(async () => { if (browser) await browser.close(); });
 
   beforeEach(async () => {
-    page = await browser.newPage();
+    page = pageErrors.watch(await browser.newPage());
     await page.setViewport({ width: 1280, height: 800 });
-    page.on('pageerror', err => console.error('  [pageerror]', err.message));
     await page.goto(BASE_URL, { waitUntil: 'networkidle2', timeout: 30000 });
     await sleep(1200);
   });

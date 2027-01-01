@@ -15,7 +15,8 @@ module.exports = {
   testPathIgnorePatterns: [
     '/node_modules/',
     '/src/tests/fixtures/',
-    '/src/tests/helpers/'
+    '/src/tests/helpers/',
+    '/src/tests/phone/' // these start a phone: npm run test:all android
   ],
   
   // Boot the test SSH fixture (docker/test-ssh) before any tests run.

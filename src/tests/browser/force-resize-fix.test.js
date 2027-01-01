@@ -29,6 +29,7 @@
  */
 
 const puppeteer = require('puppeteer');
+const { failOnPageErrors } = require('../helpers/page-errors');
 const { sleep } = require('../helpers/test-utils');
 
 const BASE_URL = process.env.SERVER_URL || 'https://localhost:3000';
@@ -108,6 +109,7 @@ function assertNoOverflow(r, when) {
 }
 
 describeSSH('forceResizeLikeRefit (the "resize fixes it" property)', () => {
+  const pageErrors = failOnPageErrors();
   jest.setTimeout(90000);
   let browser, page;
 
@@ -116,7 +118,7 @@ describeSSH('forceResizeLikeRefit (the "resize fixes it" property)', () => {
       headless: 'new',
       args: [
         '--no-sandbox', '--disable-setuid-sandbox',
-        '--use-gl=swiftshader', '--enable-unsafe-swiftshader',
+        '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
         '--ignore-certificate-errors'
       ],
       timeout: 30000, ignoreHTTPSErrors: true
@@ -124,9 +126,8 @@ describeSSH('forceResizeLikeRefit (the "resize fixes it" property)', () => {
   }, 30000);
   afterAll(async () => { if (browser) await browser.close(); });
   beforeEach(async () => {
-    page = await browser.newPage();
+    page = pageErrors.watch(await browser.newPage());
     await page.setViewport({ width: 1280, height: 800 });
-    page.on('pageerror', e => console.error('  [pageerror]', e.message));
     await page.goto(BASE_URL, { waitUntil: 'networkidle2', timeout: 30000 });
     await sleep(1200);
   });

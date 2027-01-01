@@ -217,7 +217,7 @@ function loadClient(domMock) {
     WebLinksAddon: function () { return { activate: () => {}, dispose: () => {} }; },
     SearchAddon: function () { return { activate: () => {}, dispose: () => {}, findNext: () => {}, findPrevious: () => {} }; },
     SerializeAddon: function () { return { activate: () => {}, dispose: () => {}, serialize: () => '' }; },
-    WebglAddon: function () { return { activate: () => {}, dispose: () => {}, clearTextureAtlas: () => {}, onContextLoss: () => {} }; },
+    WebglAddon: function () { return { activate: () => {}, dispose: () => {}, clearTextureAtlas: () => {}, onContextLoss: () => {}, onChangeTextureAtlas: () => {} }; },
     Unicode11Addon: function () { return { activate: () => {}, dispose: () => {} }; },
     ImageAddon: function () { return { activate: () => {}, dispose: () => {} }; },
     atob: (s) => Buffer.from(s, 'base64').toString('binary'),

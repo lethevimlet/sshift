@@ -58,8 +58,11 @@ describe('ensureLocalCertificates', () => {
     for (const f of [certs.SSL_CA_CERT_FILE, certs.SSL_CA_KEY_FILE, certs.SSL_CERT_FILE, certs.SSL_KEY_FILE]) {
       expect(fs.existsSync(path.join(dir, f))).toBe(true);
     }
-    expect(fs.statSync(path.join(dir, certs.SSL_CA_KEY_FILE)).mode & 0o077).toBe(0);
-    expect(fs.statSync(path.join(dir, certs.SSL_KEY_FILE)).mode & 0o077).toBe(0);
+    // Windows has no such permissions.
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(path.join(dir, certs.SSL_CA_KEY_FILE)).mode & 0o077).toBe(0);
+      expect(fs.statSync(path.join(dir, certs.SSL_KEY_FILE)).mode & 0o077).toBe(0);
+    }
   });
 
   test('reuses both CA and server certificate on the next start', async () => {

@@ -80,6 +80,8 @@ importers:
 
   plugins/opencode-attention: {}
 
+  plugins/remote-control: {}
+
 packages:
 
   '@babel/code-frame@7.29.0':

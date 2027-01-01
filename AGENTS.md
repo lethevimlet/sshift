@@ -92,12 +92,13 @@ All CI workflows enforce both supply chain policies:
 
 - **`.github/workflows/ci.yml`** — Runs on PRs and pushes to main/develop:
   - Installs dependencies with `sfw pnpm install --frozen-lockfile` (Socket scanning + time gate)
-  - Runs the test suite
+  - Runs `npm run test:all` on Linux, macOS and Windows: unit, integration, browser and end-to-end tests against an isolated server that it starts and stops itself
+  - Doesn't run the phone tests: the Android ones run with `npm run test:all` on a Linux computer with KVM. Nothing tests iPhones automatically
 - **`.github/workflows/npm-publish.yml`** — Runs on push to main when `package.json` changes:
   - Installs dependencies with `sfw pnpm install --frozen-lockfile` (Socket scanning + time gate)
   - Publishes to npm with provenance
 
-Both workflows use the `socketdev/action@v1` GitHub Action to install `sfw` on the runner.
+Both workflows use the `socketdev/action` GitHub Action to install `sfw` on the runner. CI uses `v1.4.0` instead of `v1`: on Windows, `v1` installs `sfw` without `.exe` and `sfw pnpm install` then silently does nothing.
 
 ## Config Files
 

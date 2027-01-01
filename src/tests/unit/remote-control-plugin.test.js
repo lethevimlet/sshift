@@ -73,10 +73,11 @@ describe('remote-control plugin', () => {
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sshift-rc-'));
     ctx = makeCtx(dir);
-    port = 20000 + Math.floor(Math.random() * 20000);
-    plugin = new RemoteControl(ctx, { port });
+    // A port picked here could be taken by another program: let the system choose.
+    plugin = new RemoteControl(ctx, { port: 0 });
     plugin.init();
-    await new Promise(resolve => plugin.server.once('listening', resolve));
+    await new Promise((resolve, reject) => plugin.server.once('listening', resolve).once('error', reject));
+    port = plugin.server.address().port;
     token = fs.readFileSync(path.join(dir, 'remote-control.token'), 'utf8').trim();
   });
 
@@ -86,7 +87,10 @@ describe('remote-control plugin', () => {
   });
 
   test('creates a private token and rejects unauthenticated or browser requests', async () => {
-    expect(fs.statSync(path.join(dir, 'remote-control.token')).mode & 0o777).toBe(0o600);
+    // Windows has no such permissions.
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(path.join(dir, 'remote-control.token')).mode & 0o777).toBe(0o600);
+    }
     expect((await request(port, 'GET', '/v1/tabs')).status).toBe(401);
     expect((await request(port, 'GET', '/v1/tabs', { token: 'x'.repeat(64) })).status).toBe(401);
     expect((await request(port, 'GET', '/v1/tabs', { token, origin: 'http://evil.example' })).status).toBe(403);
@@ -94,9 +98,22 @@ describe('remote-control plugin', () => {
   });
 
   test('refuses to bind to a non-loopback host', () => {
-    const other = new RemoteControl(ctx, { port: port + 1, host: '0.0.0.0' });
+    const other = new RemoteControl(ctx, { port: 0, host: '0.0.0.0' });
     other.init();
     expect(other.server).toBeNull();
+  });
+
+  test('port 0 takes a free port, so two instances never clash', async () => {
+    const other = new RemoteControl(ctx, { port: 0 });
+    other.init();
+    try {
+      await new Promise((resolve, reject) => other.server.once('listening', resolve).once('error', reject));
+      const otherPort = other.server.address().port;
+      expect(otherPort).not.toBe(port);
+      expect((await request(otherPort, 'GET', '/v1/health', { token })).body).toEqual({ ok: true });
+    } finally {
+      other.destroy();
+    }
   });
 
   test('lists tabs with focus and app hints', async () => {

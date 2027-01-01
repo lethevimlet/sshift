@@ -22,7 +22,8 @@ const SKIP_SSH_TESTS = process.env.SKIP_SSH_TESTS === 'true' || !process.env.TES
 function createSocket() {
   return io(BASE_URL, {
     transports: ['websocket'],
-    forceNew: true
+    forceNew: true,
+    rejectUnauthorized: false // self-signed certificate
   });
 }
 

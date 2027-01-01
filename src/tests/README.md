@@ -10,7 +10,11 @@ src/tests/
 ├── global-teardown.js        # Tears down the Docker SSH fixture after tests
 ├── setup.js                  # Per-file setup (env vars, console spies)
 ├── helpers/
-│   └── test-utils.js         # Socket.IO client + waitForEvent helpers
+│   ├── test-utils.js         # Socket.IO client + waitForEvent helpers
+│   ├── isolated-app.js       # Isolated copy of the app for end-to-end tests
+│   ├── fake-ssh-server.js    # SSH + SFTP server (fake-sftp.js) without Docker
+│   ├── android-phone.js      # Chrome on an Android emulator (android-emulator.js)
+│   └── page-errors.js        # Fails a test on errors in its pages
 ├── unit/                     # Pure-logic tests (no server, no SSH)
 │   ├── alternate-buffer.test.js     # xterm.js headless buffer / serialization
 │   ├── clipboard-streaming.test.js  # sendChunkedInput chunking + bracketed-paste gating
@@ -31,6 +35,7 @@ src/tests/
 │   ├── sticky-keepalive.test.js
 │   ├── grace-period.test.js
 │   └── bookmark-sync.test.js
+├── phone/                    # Links and selection on an Android emulator
 └── browser/                  # Puppeteer E2E tests
     ├── ui.test.js
     ├── settings-modal.test.js
@@ -45,12 +50,12 @@ src/tests/
 ### Full suite (unit + integration + browser)
 
 ```bash
-npm run dev              # terminal 1 — boot the dev server on HTTPS :3000
-npm test                 # terminal 2 — runs all tests
+npm run test:all         # everything, with its own isolated server
 ```
 
-The full suite needs the dev server up — integration and browser tests
-hit `https://localhost:3000` (the server uses HTTPS with HTTP→HTTPS
+`npm test` needs a dev server that is already running (see
+`docs/testing.md` for how to start one with its own data) — integration and
+browser tests hit `https://localhost:3000` (the server uses HTTPS with HTTP→HTTPS
 redirect per `example.config.json`, so plain HTTP gets a 301 body).
 
 ### Sub-suites
@@ -74,9 +79,8 @@ require an actual SSH server to log into. Jest's `globalSetup`
 2. Otherwise, boot `docker/test-ssh/docker-compose.yml` and export
    `TEST_USER=testuser`, `TEST_PASS=testpass`, `TEST_HOST=127.0.0.1`,
    `TEST_PORT=2222` for the test files.
-3. If Docker isn't available, set `SKIP_SSH_TESTS=true` and log a
-   clear warning. The credential-gated tests auto-downgrade to
-   `describe.skip`.
+3. If Docker isn't available (macOS and Windows in CI), use the SSH and
+   SFTP server in `helpers/fake-ssh-server.js`.
 
 ### Manual fixture control
 
@@ -228,11 +232,10 @@ scaffold elsewhere, keep both flags.
 `.github/workflows/ci.yml` runs:
 
 1. **gitleaks** — secret scanning on every PR/push.
-2. **install-and-test** — installs deps, runs the unit suite, then
-   boots `npm run dev`, runs integration + browser tests, uploads
-   `/tmp/dev-server.log` as an artifact on failure.
+2. **test** — installs deps and runs `run-all.js` (`npm run test:all`) on
+   Linux, macOS and Windows. It starts an isolated server and always stops
+   it; screenshots and server logs are uploaded on failure.
 
 The Jest `globalSetup` will auto-start the Docker SSH fixture in CI
-(runner has Docker available). If for any reason Docker isn't
-available the SSH-credential tests skip with a clear log message,
-keeping the suite green.
+on Linux. macOS and Windows runners have no Linux containers: there the
+SSH-credential tests use the built-in SSH server instead.

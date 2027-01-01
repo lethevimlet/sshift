@@ -97,7 +97,8 @@ class RemoteControlPlugin {
 
   init() {
     const host = this.config.host || '127.0.0.1';
-    const port = Number(this.config.port) || 8044;
+    // 0 = any free port; the log line names it.
+    const port = this.config.port === 0 ? 0 : Number(this.config.port) || 8044;
     if (!LOOPBACK.has(host)) {
       console.error(`[remote-control] Refusing non-loopback host "${host}"; plugin disabled.`);
       return;
@@ -108,9 +109,10 @@ class RemoteControlPlugin {
       console.error('[remote-control] Cannot prepare token file:', err.message);
       return;
     }
-    this.server = http.createServer((req, res) => this._handle(req, res));
-    this.server.on('error', err => console.error('[remote-control] Server error:', err.message));
-    this.server.listen(port, host, () => console.log(`[remote-control] Listening on http://${host}:${port}`));
+    const server = http.createServer((req, res) => this._handle(req, res));
+    this.server = server;
+    server.on('error', err => console.error('[remote-control] Server error:', err.message));
+    server.listen(port, host, () => console.log(`[remote-control] Listening on http://${host}:${server.address().port}`));
   }
 
   destroy() {

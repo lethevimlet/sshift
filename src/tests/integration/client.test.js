@@ -209,12 +209,12 @@ describe('WebSSH Client Integration Tests', () => {
       
       socket.emit('sftp-list', {
         sessionId: sftpParams.sessionId,
-        path: '/root'
+        path: '/'
       });
       
       const result = await waitForEvent(socket, 'sftp-list-result', 15000);
       expect(result).toBeDefined();
-      expect(result.path).toBe('/root');
+      expect(result.path).toBe('/');
       expect(result.files).toBeDefined();
       expect(Array.isArray(result.files)).toBe(true);
     });
@@ -277,18 +277,15 @@ describe('WebSSH Client Integration Tests', () => {
       // Wait for connection to be ready
       await sleep(1000);
       
-      // Request disconnect
-      socket.emit('ssh-disconnect', { sessionId: sessionId });
-      
-      // Wait for disconnect confirmation
-      const disconnectedPromise = new Promise((resolve) => {
-        socket.on('ssh-disconnected', () => resolve());
-      });
-      
-      await disconnectedPromise;
-      
-      // If we get here, disconnect was successful
-      expect(true).toBe(true);
+      // Closing the tab ends the session. (ssh-disconnect only detaches this
+      // browser from it, and a sticky session then stays open.)
+      const closed = waitForEvent(socket, 'tab-closed');
+      socket.emit('tab-close', { sessionId });
+      expect((await closed).sessionId).toBe(sessionId);
+
+      const refused = waitForEvent(socket, 'ssh-error');
+      socket.emit('ssh-join', { sessionId });
+      expect((await refused).message).toMatch(/not found/i);
     });
   });
 });

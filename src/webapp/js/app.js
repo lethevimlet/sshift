@@ -579,7 +579,9 @@ class SSHIFTClient {
       this._saveTabsLocalChange = true;
     }
     if (this._saveTabsTimer) clearTimeout(this._saveTabsTimer);
-    this._saveTabsTimer = setTimeout(() => {
+    this._savePendingTabs = () => {
+      clearTimeout(this._saveTabsTimer);
+      this._savePendingTabs = null;
       this._saveTabsTimer = null;
       // Only persist + broadcast if payload actually changed since the
       // last write (signature dedup suppresses no-op re-exports).
@@ -596,7 +598,8 @@ class SSHIFTClient {
       if (this.socket && this.socket.connected && localChange) {
         this.socket.emit('tabs-save', tabsData);
       }
-    }, 150);
+    };
+    this._saveTabsTimer = setTimeout(this._savePendingTabs, 150);
   }
 
   loadTabs() {
@@ -614,6 +617,7 @@ class SSHIFTClient {
       if (this._saveTabsTimer) {
         clearTimeout(this._saveTabsTimer);
         this._saveTabsTimer = null;
+        this._savePendingTabs = null;
       }
       this._saveTabsSignature = null;
       const saved = localStorage.getItem('openTabs');
@@ -1216,8 +1220,9 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
   // are already empty) and clears THAT terminal's render model so its
   // vertex data is rebuilt on the next frame.  Doing it for all terminals
   // in one synchronous pass guarantees nobody keeps stale texture
-  // coordinates.  Only call this when the rasterised glyphs are actually
-  // stale (font swap) — it forces every visible glyph to be re-rasterised.
+  // coordinates.  Only call this when the rasterised glyphs can be stale
+  // (font swap) or damaged in GPU memory (after sleep) — it forces every
+  // visible glyph to be re-rasterised.
   _clearAllWebGLAtlases() {
     const clear = (session) => {
       if (!session || !session.terminal || !session.webglAddon) return;
@@ -1264,15 +1269,15 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
   _snapCellWidth() { /* no-op: see comment above */ }
 
   // Initialize (or re-initialize) the WebGL renderer addon for a session.
-  // Handles context-loss tracking with a retry cap: after 3 losses the session
-  // permanently falls back to the canvas renderer so we don't loop endlessly.
+  // Handles context-loss tracking with a retry cap: after 3 losses in a short
+  // time the session falls back to the DOM renderer so we don't loop endlessly.
   // The `initialLoad` flag controls whether we wait for web fonts before
   // clearing the atlas (only needed on first creation, not on recreation).
   _initWebGLAddon(session, initialLoad = false) {
     if (!session || !session.terminal) return false;
     if (!this.webglRenderer || typeof window.WebglAddon !== 'function') return false;
 
-    if ((session.webglContextLossCount || 0) >= 3) {
+    if ((session.webglContextLossCount || 0) >= 3 && Date.now() - session._webglLostAt < 60000) {
       // xterm v6 does NOT ship a built-in canvas renderer — without
       // @xterm/addon-caddon-canvas packaged, the post-WebGL fallback
       // is the default DOM renderer, which is slower but functional.
@@ -1283,8 +1288,9 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
 
     // Guard: don't initialise WebGL while the terminal is hidden (display:none).
     // A hidden canvas has zero dimensions, producing corrupt glyph caches (Bug 3).
-    const wrapper = document.getElementById(`terminal-wrapper-${session.id}`);
-    if (wrapper && !wrapper.classList.contains('active')) {
+    // While tabs are being restored every wrapper is shown for a moment; the
+    // ones that stay visible get theirs from _ensureWebGL().
+    if (this._suppressTabSwitch || !this._isTerminalShown(session)) {
       session._webglInitPending = true;
       console.log('[SSHIFT] Delaying WebGL init — wrapper is hidden');
       return false;
@@ -1297,71 +1303,26 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
     }
     session._webglInitPending = true;
 
-    if (session.webglAddon) {
-      try { session.webglAddon.dispose(); } catch (_) {}
-      session.webglAddon = null;
-    }
+    this._disposeWebGLAddon(session);
 
     try {
       const webglAddon = new window.WebglAddon();
 
-      webglAddon.onContextLoss(() => {
-        console.warn('[SSHIFT] WebGL context lost');
-        try { webglAddon.dispose(); } catch (_) {}
-        session.webglAddon = null;
-        session.webglContextLossCount = (session.webglContextLossCount || 0) + 1;
-
-        if (session.webglContextLossCount < 3) {
-          console.log('[SSHIFT] Scheduling WebGL addon recreation via requestAnimationFrame');
-          requestAnimationFrame(() => {
-            if (session.terminal && !session.webglAddon && (session.webglContextLossCount || 0) < 3) {
-              console.log('[SSHIFT] Attempting WebGL addon recreation after context loss');
-              this._initWebGLAddon(session, false);
-              if (!document.hidden) {
-                // Guarded refit — see _refreshAllWebGLSessions for why a bare
-                // fitAddon.fit() on a hidden container is destructive.
-                this._fitTerminal(session);
-              } else {
-                // Refit as soon as the tab becomes visible again — the
-                // freshly recreated renderer would otherwise paint at the
-                // pre-loss cell pitch (interlace artefact) until a manual
-                // resize. The visibilitychange handler consumes this flag.
-                session.needsResize = true;
-              }
-              // After context loss the local terminal's rasterised
-              // cells may have been cleared; reconcile with the
-              // server's headless terminal state to avoid divergence.
-              // Only do this if the session is connected (a connecting
-              // session hasn't received its first sync yet).
-              const sid = session.id;
-              if (sid && session.connected) {
-                try { this.requestScreenSync(sid); } catch (_) {}
-              }
-            }
-          });
-        } else {
-          console.warn('[SSHIFT] Repeated WebGL context loss, permanently falling back to canvas renderer');
-        }
-
-        session.terminal.refresh(0, session.terminal.rows - 1);
-      });
-
       session.terminal.loadAddon(webglAddon);
       session.webglAddon = webglAddon;
+      session._webglUsedAt = Date.now();
 
-      const canvas = session.terminal.element?.querySelector('canvas');
-      if (canvas) {
-        const onCanvasContextLoss = () => {
-          if (session.webglAddon) {
-            console.warn('[SSHIFT] Raw canvas webglcontextlost event caught');
-            try { session.webglAddon.dispose(); } catch (_) {}
-            session.webglAddon = null;
-            session.webglContextLossCount = (session.webglContextLossCount || 0) + 1;
-            session.terminal.refresh(0, session.terminal.rows - 1);
-          }
-          canvas.removeEventListener('webglcontextlost', onCanvasContextLoss);
-        };
-        canvas.addEventListener('webglcontextlost', onCanvasContextLoss);
+      // xterm has several canvases (its link layer comes first) and only
+      // reports a lost context after waiting 3 seconds, with a blank terminal
+      // all that time. So listen on the canvas that WebGL draws on.
+      const onLoss = () => this._handleWebGLContextLoss(session, webglAddon);
+      webglAddon.onContextLoss(onLoss);
+      this._attachGlyphCanvas(session, webglAddon);
+      // Fires before the renderer uses the new atlas (font size, zoom).
+      webglAddon.onChangeTextureAtlas(() => queueMicrotask(() => this._attachGlyphCanvas(session, webglAddon)));
+      session.webglCanvas = this._findWebGLCanvas(session.terminal);
+      if (session.webglCanvas) {
+        session.webglCanvas.addEventListener('webglcontextlost', onLoss, { once: true });
       }
 
       session._webglInitPending = false;
@@ -1378,6 +1339,7 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
         this._fitTerminal(session);
       }
 
+      this._releaseHiddenWebGL();
       return true;
     } catch (e) {
       session._webglInitPending = false;
@@ -1386,12 +1348,94 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
     }
   }
 
+  _isTerminalShown(session) {
+    const wrapper = document.getElementById(`terminal-wrapper-${session.id}`);
+    return !wrapper || wrapper.classList.contains('active');
+  }
+
+  // getContext() returns null on a canvas that already has another kind of
+  // context, so this only finds the one the WebGL renderer draws on.
+  _findWebGLCanvas(terminal) {
+    const canvases = terminal.element?.querySelectorAll?.('canvas') || [];
+    return Array.from(canvases).find((canvas) => canvas.getContext('webgl2')) || null;
+  }
+
+  // xterm draws glyphs on a canvas that it puts in the page with the first
+  // frame, but draws ASCII ahead in idle time, which can come before that. On
+  // a Mac those letters then miss the page's font smoothing and stay bolder
+  // than the others. So put it in the page before any idle time.
+  _attachGlyphCanvas(session, webglAddon) {
+    const canvas = webglAddon._renderer?._charAtlas?._tmpCanvas;
+    if (!canvas || canvas.isConnected || !session.terminal.element) return;
+    canvas.style.display = 'none';
+    session.terminal.element.append(canvas);
+  }
+
+  // Dispose the WebGL renderer; xterm then draws with its DOM renderer. The
+  // context is given back at once instead of whenever the canvas is garbage
+  // collected, because it counts towards the browser's limit until then.
+  _disposeWebGLAddon(session) {
+    const { webglAddon, webglCanvas } = session;
+    session.webglAddon = null;
+    session.webglCanvas = null;
+    if (webglAddon) {
+      try { webglAddon.dispose(); } catch (_) {}
+    }
+    if (webglCanvas) {
+      try { webglCanvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext(); } catch (_) {}
+    }
+  }
+
+  _handleWebGLContextLoss(session, webglAddon) {
+    if (session.webglAddon !== webglAddon) return; // already replaced
+    console.warn('[SSHIFT] WebGL context lost for session:', session.id);
+    this._disposeWebGLAddon(session);
+    try { session.terminal.refresh(0, session.terminal.rows - 1); } catch (_) {}
+
+    // Hidden terminals get a new renderer when they are shown. Losing the old
+    // one is normal (browser limit, sleep), so it doesn't count as a failure.
+    if (document.hidden || !this._isTerminalShown(session)) {
+      session._webglInitPending = true;
+      return;
+    }
+
+    const now = Date.now();
+    if (now - (session._webglLostAt || 0) > 60000) session.webglContextLossCount = 0;
+    session._webglLostAt = now;
+    session.webglContextLossCount = (session.webglContextLossCount || 0) + 1;
+    requestAnimationFrame(() => {
+      if (session._released || session.webglAddon) return;
+      this._initWebGLAddon(session, false);
+    });
+  }
+
+  // Browsers keep about 16 WebGL contexts per page and drop the oldest one
+  // beyond that, even if it is on screen. Keep the most recently used few.
+  _releaseHiddenWebGL() {
+    const maxContexts = 8;
+    const using = [...this.sessions.values(), ...this.sftpSessions.values()].filter((s) => s.webglAddon);
+    using.filter((s) => !this._isTerminalShown(s))
+      .sort((a, b) => (a._webglUsedAt || 0) - (b._webglUsedAt || 0))
+      .slice(0, Math.max(0, using.length - maxContexts))
+      .forEach((s) => {
+        this._disposeWebGLAddon(s);
+        s._webglInitPending = true;
+      });
+  }
+
+  // A terminal was shown: give it the WebGL renderer if it has none yet.
+  _ensureWebGL(session) {
+    session._webglUsedAt = Date.now();
+    if (session.webglAddon || !this._isTerminalShown(session)) return;
+    session._webglInitPending = false;
+    this._initWebGLAddon(session, true);
+  }
+
   // Called on visibilitychange (tab becomes visible).  Browsers may reclaim
   // GPU memory from background tabs, which can invalidate the WebGL glyph
   // texture atlas or cause a full context loss.  For sessions that still have
-  // a WebGL addon we clear the stale atlas and force a repaint; for sessions
-  // whose addon was lost while the tab was hidden we attempt to recreate it
-  // (up to the 3-loss cap in _initWebGLAddon).
+  // a WebGL addon we rebuild the shared atlas and repaint; for sessions
+  // whose addon was lost while the tab was hidden we attempt to recreate it.
   // Wrapped in requestAnimationFrame to ensure layout is recalculated before
   // we touch the canvas — the container may have had zero dimensions while
   // the tab was hidden.
@@ -1407,7 +1451,7 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
           // band" artefact. measure() + handleResize + atlas rebuild +
           // refresh heals both stale glyphs AND pitch mismatches.
           this._repaintTerminal(session);
-        } else if ((session.webglContextLossCount || 0) < 3 && typeof window.WebglAddon === 'function') {
+        } else {
           this._initWebGLAddon(session, false);
           // Refit through _fitTerminal, never fitAddon.fit() directly: a raw
           // fit() on a session whose wrapper is hidden reads the *computed*
@@ -1421,6 +1465,7 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
       };
       this.sessions.forEach(refresh);
       this.sftpSessions.forEach(refresh);
+      this._clearAllWebGLAtlases();
     });
   }
 
@@ -2933,9 +2978,12 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
   }
 
   attachPanelEventListeners(panelId) {
+    const panel = document.getElementById(panelId);
+    if (!panel || panel.dataset.listenersAttached) return;
+    panel.dataset.listenersAttached = 'true';
+
     // For single panel (panel-0), use original IDs without prefix
     const isSingle = panelId === 'panel-0';
-    const prefix = isSingle ? '' : `${panelId}-`;
     
     // Font size buttons
     const decreaseBtn = document.getElementById(isSingle ? 'decreaseFontBtn' : `${panelId}-decreaseFontBtn`);
@@ -3006,6 +3054,7 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
     
     if (mobileToggle && mobileMenu) {
       mobileToggle.addEventListener('click', () => {
+        mobileToggle.classList.toggle('active');
         mobileMenu.classList.toggle('show');
       });
     }
@@ -4756,6 +4805,9 @@ const wheelHandler = (e) => {
         // The new socket must re-join its sessions (rooms + controller
         // state are keyed by socket.id and were lost with the old socket).
         this.rejoinActiveSessions();
+        // The computer probably slept, which can damage the glyphs in GPU
+        // memory without any event telling us.
+        this._refreshAllWebGLSessions();
       }
       this.loadBookmarks();
       this._checkServerVersion();
@@ -4801,6 +4853,18 @@ const wheelHandler = (e) => {
     // has now seen whatever tab is on screen.
     window.addEventListener('focus', () => {
       this.clearFlashesForVisibleSessions();
+    });
+    // Reloading right after a change must not lose it.
+    // Firefox sends nothing any more on pagehide; phones only have that one.
+    for (const event of ['beforeunload', 'pagehide']) {
+      window.addEventListener(event, () => {
+        if (this._savePendingTabs) this._savePendingTabs();
+      });
+    }
+    // Leaving the window: everything on screen has been seen until now.
+    window.addEventListener('blur', () => {
+      if (document.hidden) return;
+      this.activeSessionsByPanel.forEach((sessionId) => this.notifyTabSeen(sessionId));
     });
 
     this.socket.on('connect_error', (error) => {
@@ -5499,11 +5563,35 @@ const wheelHandler = (e) => {
     this.socket.emit('ssh-request-sync', { sessionId });
     };
 
+    // The server refused a sync because the last one was moments ago. Show
+    // the output held back for it now and ask again once it is allowed.
+    this._postponeScreenSync = (sessionId, delayMs) => {
+      const session = this.sessions.get(sessionId);
+      if (!session || !session.syncing) return;
+      clearTimeout(session.syncTimeout);
+      session.syncing = false;
+      this._drainSyncBuffer(session);
+      this._runDeferredFit(session);
+      session.syncTimeout = setTimeout(() => {
+        if (session.connected && !session.syncing && this._isTerminalShown(session)) {
+          this.requestScreenSync(sessionId);
+        }
+      }, delayMs);
+    };
+
     this.socket.on('ssh-data', (data) => {
       this.onSSHData(data);
     });
 
     this.socket.on('ssh-error', (data) => {
+      if (data.advisory) {
+        // Operational notices (rate limit, invalid payload, buffer full).
+        // They happen in normal use, e.g. while switching tabs quickly:
+        // no toast, and the tab stays open.
+        console.warn('[SSHIFT] Advisory ssh-error (tab kept open):', data.message);
+        if (data.retryAfterMs) this._postponeScreenSync(data.sessionId, data.retryAfterMs);
+        return;
+      }
       console.error('[SSHIFT] SSH Error:', data.message, 'sessionId:', data.sessionId);
       this._dismissConnectingToasts();
       
@@ -5571,25 +5659,11 @@ const wheelHandler = (e) => {
         } else {
           this.showToast(data.message, 'error');
         }
-      } else if (data.advisory) {
-        // Advisory errors (rate-limit, invalid payload, bufferFull, etc.)
-        // are operational warnings — log them but do NOT show a toast.
-        // Showing toasts for every rate-limited sync or buffer-full event
-        // is extremely annoying during normal usage like scrolling in a
-        // TUI app.
-        console.warn('[SSHIFT] Advisory ssh-error (tab kept open):', data.message);
       } else {
         this.showToast(data.message, 'error');
       }
 
-      // Only close the tab for hard errors that actually break the session.
-      // `advisory: true` errors (rate-limit, invalid payload, bufferFull) are
-      // operational warnings and must NOT close the tab. Previously a single
-      // mobile dropdown tab switch would close every tab because switchTab
-      // triggers ssh-request-sync, which hit the Phase-3 rate-limit and
-      // emitted an advisory ssh-error; the old closeTab-on-any-error path
-      // then chained the close into server-side teardown cascades.
-      if (data.sessionId && data.message !== 'Session not found' && !data.advisory) {
+      if (data.sessionId && data.message !== 'Session not found') {
         this.closeTab(data.sessionId);
       }
     });
@@ -5797,8 +5871,7 @@ const wheelHandler = (e) => {
     // Bookmark sync events
     this.socket.on('bookmark-added', (bookmark) => {
       console.log('[SSHIFT] Bookmark added by another client:', bookmark.id);
-      this.bookmarks.push(bookmark);
-      this.renderBookmarks();
+      this._showBookmark(bookmark);
     });
 
     this.socket.on('bookmark-updated', (bookmark) => {
@@ -6047,13 +6120,9 @@ const wheelHandler = (e) => {
       this.openConnectionModal('sftp');
     });
 
-    document.getElementById('quickSshBtn').addEventListener('click', () => {
-      this.openConnectionModal('ssh');
-    });
-
-    document.getElementById('quickSftpBtn').addEventListener('click', () => {
-      this.openConnectionModal('sftp');
-    });
+    // The static single panel of index.html, unless the saved layout has
+    // already replaced it. Every other panel is wired when it is created.
+    this.attachPanelEventListeners('panel-0');
 
     // Settings button
     document.getElementById('settingsBtn').addEventListener('click', () => {
@@ -6188,16 +6257,6 @@ const wheelHandler = (e) => {
         document.getElementById('folderIcon').value = option.dataset.icon;
       });
     });
-
-    // Special keys modal — panel-0 static instance uses the shared tap wiring
-    // so it behaves identically on mobile and desktop (same as mic button).
-    const specialKeysBtnEl = document.getElementById('specialKeysBtn');
-    this._wireActionBtn(specialKeysBtnEl, () => this.handleSpecialKeys('panel-0'));
-
-    // Speech-to-text button (panel-0 static instance) — wired the same way
-    // as the keyboard button so both behave the same on mobile & desktop.
-    const speechToTextBtnEl = document.getElementById('speechToTextBtn');
-    this._wireActionBtn(speechToTextBtnEl, () => this.handleSpeechToText('panel-0'));
 
     // Speech-to-text modal close / cancel / send / record / wand handlers
     const closeSttBtn = document.getElementById('closeSpeechToTextModal');
@@ -6414,52 +6473,13 @@ const wheelHandler = (e) => {
       });
     }
 
-    // Font size buttons
-    document.getElementById('increaseFontBtn').addEventListener('click', () => {
-      // Use the handler for consistency
-      this.handleFontSizeChange('panel-0', 1);
-    });
-
-    document.getElementById('decreaseFontBtn').addEventListener('click', () => {
-      // Use the handler for consistency
-      this.handleFontSizeChange('panel-0', -1);
-    });
-
     // Initialise terminal-only tab action gating (disabled until an SSH
     // session becomes active in the panel).
-    this.updateTabActionButtons('panel-0');
+    this.getAllPanels().forEach(panelId => this.updateTabActionButtons(panelId));
 
     // SFTP modal - now handled via tabs, keeping for backward compatibility
     // These event listeners are no longer needed but kept for reference
     // SFTP is now opened in tabs instead of modal
-
-    // Tabs scroll arrows
-    const scrollLeftBtn = document.getElementById('scrollLeftBtn');
-    const scrollRightBtn = document.getElementById('scrollRightBtn');
-    
-    if (scrollLeftBtn) {
-      scrollLeftBtn.addEventListener('click', () => {
-        this.scrollTabs(-150);
-      });
-    }
-    
-    if (scrollRightBtn) {
-      scrollRightBtn.addEventListener('click', () => {
-        this.scrollTabs(150);
-      });
-    }
-    
-    // Update scroll arrows when tabs container is scrolled
-    // Attach scroll listeners to all panels
-    const panels = this.getAllPanels ? this.getAllPanels() : ['panel-0'];
-    panels.forEach(panelId => {
-      const tabsContainer = this.getTabsContainer(panelId);
-      if (tabsContainer) {
-        tabsContainer.addEventListener('scroll', () => {
-          this.updateTabsScrollArrows();
-        });
-      }
-    });
 
     // Window resize with debouncing to prevent resize storms
     // Mobile browsers fire many resize events (orientation, keyboard, etc.)
@@ -7656,33 +7676,15 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
   }
 
   setupMobileTabsDropdown() {
-    const mobileTabsToggle = document.getElementById('mobileTabsToggle');
-    const mobileTabsMenu = document.getElementById('mobileTabsMenu');
-    
-    if (!mobileTabsToggle || !mobileTabsMenu) return;
-
-    // Toggle dropdown
-    mobileTabsToggle.addEventListener('click', (e) => {
-      e.stopPropagation();
-      mobileTabsToggle.classList.toggle('active');
-      mobileTabsMenu.classList.toggle('show');
-    });
-
-    // Force resize button (static dropdown)
-    const forceResizeBtn = document.getElementById('mobileForceResizeBtn');
-    if (forceResizeBtn) {
-      forceResizeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.forceResizeTerminal(this.activeSessionId);
-      });
-    }
-
-    // Close dropdown when clicking outside
+    // Close open dropdowns when clicking outside. The toggles belong to a
+    // panel and are wired in attachPanelEventListeners().
     document.addEventListener('click', (e) => {
-      if (mobileTabsMenu.classList.contains('show') && !e.target.closest('.mobile-tabs-dropdown')) {
-        mobileTabsToggle.classList.remove('active');
-        mobileTabsMenu.classList.remove('show');
-      }
+      const clicked = e.target.closest('.mobile-tabs-dropdown');
+      document.querySelectorAll('.mobile-tabs-dropdown').forEach(dropdown => {
+        if (dropdown === clicked) return;
+        dropdown.querySelector('.mobile-tabs-toggle')?.classList.remove('active');
+        dropdown.querySelector('.mobile-tabs-menu')?.classList.remove('show');
+      });
     });
   }
 
@@ -7904,21 +7906,6 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
         }
       });
     }
-  }
-
-  // Scroll tabs left or right
-  scrollTabs(amount) {
-    // Update scroll arrows for all panels
-    const panels = this.getAllPanels();
-    panels.forEach(panelId => {
-      const tabsContainer = this.getTabsContainer(panelId);
-      if (tabsContainer) {
-        tabsContainer.scrollBy({
-          left: amount,
-          behavior: 'smooth'
-        });
-      }
-    });
   }
 
   // Update scroll arrows visibility based on tabs overflow
@@ -8524,6 +8511,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
     // for the initial connection, then immediately resized via ssh-resize
     // after terminal is fitted)
     const connectionData = {
+      name, // the server gives it to other browsers and after a reload
       host,
       port,
       username,
@@ -8994,7 +8982,8 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
         setTimeout(() => this.initTerminal(sessionId, retryCount + 1), 100);
         return;
       } else {
-        console.error('[SSHIFT] Container failed to become visible after 10 attempts, retrying...');
+        // Normal for a tab in the background: its output waits in writeChunks.
+        console.warn('[SSHIFT] Container not visible after 10 attempts, retrying...');
         // Don't show a toast — the terminal will initialize on the next resize
         // or when the tab becomes active. Showing a toast is disruptive and confusing.
         setTimeout(() => this.initTerminal(sessionId, 0), 500);
@@ -9053,7 +9042,9 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
         fastScrollSensitivity: 5,
         smoothScrollDuration: 80,
         overviewRuler: { width: 0 },
-        customGlyphs: true
+        customGlyphs: true,
+        // Named links (OSC 8). Without a handler xterm asks for confirmation.
+        linkHandler: { activate: (_event, url) => this.openWebLink(url) }
       });
 
       // Set wrapper background color
@@ -9074,7 +9065,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
       // Load optional addons if available
       if (typeof window.WebLinksAddon === 'function') {
         try {
-          const webLinksAddon = new window.WebLinksAddon();
+          const webLinksAddon = new window.WebLinksAddon((_event, url) => this.openWebLink(url));
           terminal.loadAddon(webLinksAddon);
           console.log('[SSHIFT] WebLinksAddon loaded');
         } catch (e) {
@@ -9760,6 +9751,14 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
     }
   }
 
+  // The server only knows a tab once it is connected, so it ignored the
+  // panel and focus sent when the tab was opened. Send them again, or the
+  // next reconnect goes back to the tab that was active before.
+  _announceNewTab() {
+    this._saveTabsSignature = null;
+    this.saveTabs();
+  }
+
   onSSHConnected(data) {
     console.log('[SSHIFT] onSSHConnected received:', data.sessionId);
     const session = this.sessions.get(data.sessionId);
@@ -9772,6 +9771,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
       session.connecting = false;
       session.connected = true;
       session.isRestoring = false; // Clear restoring flag
+      this._announceNewTab();
       
       // The client that creates the session is the controller
       session.isController = true;
@@ -9827,7 +9827,8 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
         }
         console.log('[SSHIFT] Terminal focused after connection');
       } else {
-        console.error('[SSHIFT] No terminal in session!');
+        // The tab went to the background before initTerminal could run.
+        console.warn('[SSHIFT] No terminal in session yet:', data.sessionId);
       }
     } else {
       console.error('[SSHIFT] Session not found:', data.sessionId);
@@ -10488,6 +10489,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
     const session = this.sftpSessions.get(data.sessionId);
     if (session) {
       session.connected = true;
+      this._announceNewTab();
       this.showToast('SFTP connection established', 'success');
       
       // Debug: Check if container exists
@@ -10693,7 +10695,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
     document.body.appendChild(input);
     input.addEventListener('change', (e) => {
       const files = Array.from(e.target.files);
-      document.body.removeChild(input);
+      input.remove();
       if (files.length === 0) return;
       const pathInput = document.querySelector(`#sftp-${sessionId} .sftp-path-input`);
       if (!pathInput) return;
@@ -10701,7 +10703,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
       this.uploadFiles(sessionId, files, dirPath);
     });
     input.addEventListener('cancel', () => {
-      document.body.removeChild(input);
+      input.remove();
     });
     input.click();
   }
@@ -11024,6 +11026,19 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
       panelId = this.getPanelForSession(sessionId);
     }
     
+    // The tab this one replaces was on screen until now, so whatever its
+    // agent just finished has been seen.
+    const previousSessionId = this.activeSessionsByPanel.get(panelId);
+    if (previousSessionId && previousSessionId !== sessionId && document.hasFocus() && !document.hidden) {
+      this.notifyTabSeen(previousSessionId);
+    }
+
+    // The Copy/Paste menu of a phone selection is not inside the terminal, so
+    // it would stay on screen over the other tab. The selection goes with it:
+    // the screen sync on coming back would drop it anyway.
+    const { mobileHandler } = (previousSessionId !== sessionId && this.sessions.get(previousSessionId)) || {};
+    if (mobileHandler && mobileHandler.selection.active) mobileHandler.clearSelection();
+
     // Update per-panel active session
     this.activeSessionsByPanel.set(panelId, sessionId);
     
@@ -11064,11 +11079,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
         requestAnimationFrame(() => {
           // If WebGL init was deferred because this terminal was hidden
           // (Bug 3), initialise it now that the wrapper is visible.
-          if (session._webglInitPending && this.webglRenderer && typeof window.WebglAddon === 'function') {
-            session._webglInitPending = false;
-            console.log('[SSHIFT] Initializing deferred WebGL for session:', sessionId);
-            this._initWebGLAddon(session, true);
-          }
+          this._ensureWebGL(session);
 
           // Always clear the WebGL texture atlas when a tab becomes visible.
           // While display:none, the terminal canvas has zero dimensions and
@@ -11152,7 +11163,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
       });
     } else if (session && session.terminal) {
       // For non-controllers, just focus the terminal and restore font size.
-      // Also clear the WebGL atlas since this tab was hidden.
+      this._ensureWebGL(session);
       this._repaintTerminal(session);
       if (session.fontSize) {
         session.terminal.options.fontSize = session.fontSize;
@@ -11231,6 +11242,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
       session.osc52FlushListener = null;
     }
     // Keep the (disposed) reference: late callbacks test session.terminal.
+    this._disposeWebGLAddon(session);
     if (session.terminal) {
       try { session.terminal.dispose(); } catch (_) {}
     }
@@ -12303,20 +12315,22 @@ async syncTabsFromServer(...args) {
     document.body.appendChild(menu);
     this._clampMenuToViewport(menu);
 
-    // Close menu when clicking outside
-    const closeMenu = (e) => {
-      if (!menu.contains(e.target)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        menu.remove();
-        document.removeEventListener('click', closeMenu, true);
-      }
+    this._closeMenuOnOutsideClick(menu);
+  }
+
+  // The click that closes an open context menu does nothing else.
+  _closeMenuOnOutsideClick(menu) {
+    const close = (e) => {
+      if (menu.contains(e.target)) return;
+      document.removeEventListener('click', close, true);
+      // Already closed by one of its entries: this click is not about it.
+      if (!menu.isConnected) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      menu.remove();
     };
-    
-    // Delay adding the listener to prevent immediate close
-    setTimeout(() => {
-      document.addEventListener('click', closeMenu, true); // Use capture phase
-    }, 100);
+    // Not at once, or the click that opened the menu would close it.
+    setTimeout(() => document.addEventListener('click', close, true), 100);
   }
 
   showFolderContextMenu(folder, bookmarks, event) {
@@ -12380,20 +12394,7 @@ async syncTabsFromServer(...args) {
     document.body.appendChild(menu);
     this._clampMenuToViewport(menu);
 
-    // Close menu when clicking outside
-    const closeMenu = (e) => {
-      if (!menu.contains(e.target)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        menu.remove();
-        document.removeEventListener('click', closeMenu, true);
-      }
-    };
-    
-    // Delay adding the listener to prevent immediate close
-    setTimeout(() => {
-      document.addEventListener('click', closeMenu, true); // Use capture phase
-    }, 100);
+    this._closeMenuOnOutsideClick(menu);
   }
 
   showSFTPContextMenu(file, filePath, sessionId, event) {
@@ -12484,20 +12485,7 @@ async syncTabsFromServer(...args) {
     document.body.appendChild(menu);
     this._clampMenuToViewport(menu);
 
-    // Close menu when clicking outside
-    const closeMenu = (e) => {
-      if (!menu.contains(e.target)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        menu.remove();
-        document.removeEventListener('click', closeMenu, true);
-      }
-    };
-    
-    // Delay adding the listener to prevent immediate close
-    setTimeout(() => {
-      document.addEventListener('click', closeMenu, true); // Use capture phase
-    }, 100);
+    this._closeMenuOnOutsideClick(menu);
   }
 
   renameSFTPItem(oldName, oldPath, sessionId) {
@@ -12666,20 +12654,7 @@ async syncTabsFromServer(...args) {
     document.body.appendChild(menu);
     this._clampMenuToViewport(menu);
 
-    // Close menu when clicking outside
-    const closeMenu = (e) => {
-      if (!menu.contains(e.target)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        menu.remove();
-        document.removeEventListener('click', closeMenu, true);
-      }
-    };
-    
-    // Delay adding the listener to prevent immediate close
-    setTimeout(() => {
-      document.addEventListener('click', closeMenu, true); // Use capture phase
-    }, 100);
+    this._closeMenuOnOutsideClick(menu);
   }
 
   showPasteModal(sessionId) {
@@ -12828,20 +12803,7 @@ async syncTabsFromServer(...args) {
     document.body.appendChild(menu);
     this._clampMenuToViewport(menu);
 
-    // Close menu when clicking outside
-    const closeMenu = (e) => {
-      if (!menu.contains(e.target)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        menu.remove();
-        document.removeEventListener('click', closeMenu, true);
-      }
-    };
-    
-    // Delay adding the listener to prevent immediate close
-    setTimeout(() => {
-      document.addEventListener('click', closeMenu, true); // Use capture phase
-    }, 100);
+    this._closeMenuOnOutsideClick(menu);
   }
 
   startTabRename(sessionId) {
@@ -13181,30 +13143,7 @@ async syncTabsFromServer(...args) {
 
     this._savingBookmark = true;
     try {
-      let savedBookmark;
-      // Reuse the authenticated terminal connection. A fresh HTTPS fetch can
-      // fail when the browser's temporary certificate exception has expired,
-      // even though this socket is still healthy. REST remains available when
-      // the socket is offline; never retry an ambiguous create automatically.
-      if (this.socket.connected) {
-        const result = await this.socket.timeout(10000).emitWithAck('bookmark-save', { id, bookmark });
-        if (result.error) throw new Error(result.error);
-        savedBookmark = result.bookmark;
-      } else {
-        const response = await fetch(id ? `/api/bookmarks/${encodeURIComponent(id)}` : '/api/bookmarks', {
-          method: id ? 'PUT' : 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(bookmark)
-        });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || 'Failed to save bookmark');
-        savedBookmark = result;
-      }
-      if (!savedBookmark || !savedBookmark.id) throw new Error('Failed to save bookmark');
-      const index = this.bookmarks.findIndex(b => b.id === savedBookmark.id);
-      if (index === -1) this.bookmarks.push(savedBookmark);
-      else this.bookmarks[index] = savedBookmark;
-      this.renderBookmarks();
+      await this._storeBookmark(id, bookmark);
       this.showToast(id ? 'Bookmark updated' : 'Bookmark added', 'success');
       this.closeModal('bookmarkModal');
     } catch (err) {
@@ -13214,23 +13153,56 @@ async syncTabsFromServer(...args) {
     }
   }
 
+  // Create (no id) or update a bookmark on the server and show the result.
+  // Reuses the authenticated terminal connection: a fresh HTTPS fetch can
+  // fail when the browser's temporary certificate exception has expired,
+  // even though this socket is still healthy. REST remains available when
+  // the socket is offline; never retry an ambiguous create automatically.
+  async _storeBookmark(id, bookmark) {
+    let saved;
+    if (this.socket.connected) {
+      const result = await this.socket.timeout(10000).emitWithAck('bookmark-save', { id, bookmark });
+      if (result.error) throw new Error(result.error);
+      saved = result.bookmark;
+    } else {
+      const response = await fetch(id ? `/api/bookmarks/${encodeURIComponent(id)}` : '/api/bookmarks', {
+        method: id ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bookmark)
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Failed to save bookmark');
+      saved = result;
+    }
+    if (!saved || !saved.id) throw new Error('Failed to save bookmark');
+    this._showBookmark(saved);
+  }
+
+  // Add a bookmark to the list, or replace the one with the same id.
+  _showBookmark(bookmark) {
+    const index = this.bookmarks.findIndex(b => b.id === bookmark.id);
+    if (index === -1) this.bookmarks.push(bookmark);
+    else this.bookmarks[index] = bookmark;
+    this.renderBookmarks();
+  }
+
   async addBookmark(bookmarkData) {
     try {
-      const response = await fetch('/api/bookmarks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(bookmarkData)
-      });
-
-      if (response.ok) {
-        this.showToast('Bookmark added', 'success');
-        this.loadBookmarks();
-      } else {
-        throw new Error('Failed to add bookmark');
-      }
+      await this._storeBookmark('', bookmarkData);
+      this.showToast('Bookmark added', 'success');
     } catch (err) {
       this.showToast(err.message, 'error');
     }
+  }
+
+  // Web links only, in a new tab that gets no handle on this window
+  // (window.opener). Returns false for anything else.
+  openWebLink(url) {
+    let parsed = null;
+    try { parsed = new URL(url, window.location.href); } catch (_) {}
+    if (!parsed || !/^https?:$/.test(parsed.protocol)) return false;
+    window.open(parsed.href, '_blank', 'noopener,noreferrer');
+    return true;
   }
 
   editBookmark(bookmark) {
@@ -13276,18 +13248,8 @@ async syncTabsFromServer(...args) {
     }
 
     try {
-      const response = await fetch('/api/bookmarks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(clonedBookmark)
-      });
-
-      if (response.ok) {
-        this.showToast('Bookmark cloned', 'success');
-        this.loadBookmarks();
-      } else {
-        throw new Error('Failed to clone bookmark');
-      }
+      await this._storeBookmark('', clonedBookmark);
+      this.showToast('Bookmark cloned', 'success');
     } catch (err) {
       this.showToast(err.message, 'error');
     }
@@ -13306,13 +13268,7 @@ async syncTabsFromServer(...args) {
     // Handle URL type - open in new tab
     if (bookmark.type === 'url') {
       if (bookmark.url) {
-        // Only web links, and without handing the opened page a handle
-        // on this window (window.opener).
-        let parsed = null;
-        try { parsed = new URL(bookmark.url, window.location.href); } catch (_) {}
-        if (parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
-          window.open(parsed.href, '_blank', 'noopener,noreferrer');
-        } else {
+        if (!this.openWebLink(bookmark.url)) {
           this.showToast('Only http(s) links can be opened', 'error');
         }
       }
@@ -13580,19 +13536,8 @@ async syncTabsFromServer(...args) {
   async moveBookmarkToFolder(bookmarkId, folderId) {
     try {
       console.log('Moving bookmark', bookmarkId, 'to folder', folderId);
-      const response = await fetch(`/api/bookmarks/${bookmarkId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folderId: folderId || null })
-      });
-
-      if (response.ok) {
-        console.log('Successfully moved bookmark to folder', folderId);
-        await this.loadBookmarks();
-        return true;
-      } else {
-        throw new Error('Failed to move bookmark');
-      }
+      await this._storeBookmark(bookmarkId, { folderId: folderId || null });
+      return true;
     } catch (err) {
       console.error('Error moving bookmark:', err);
       this.showToast(err.message, 'error');
@@ -14125,8 +14070,12 @@ async syncTabsFromServer(...args) {
         throw new Error(error.error || `Update check failed with status ${response.status}`);
       }
     } catch (error) {
-      console.error('Failed to check for updates:', error);
-      if (manual) {
+      // In the background it is no error: a reload can cut it off, or there is
+      // no internet. It is tried again later.
+      if (!manual) {
+        console.warn('Could not check for updates:', error);
+      } else {
+        console.error('Failed to check for updates:', error);
         this.showToast('Failed to check for updates', 'error');
       }
     }
