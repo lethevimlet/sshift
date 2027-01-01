@@ -583,7 +583,7 @@ automation such as voice assistants:
 
 | Option | Default | Description |
 |---|---|---|
-| `port` | `8044` | Listening port |
+| `port` | `8044` | Listening port (`0` = any free port, shown in the log) |
 | `host` | `127.0.0.1` | Must be a loopback address (`127.0.0.1`, `::1`, `localhost`); anything else disables the plugin |
 | `tokenFile` | `<data dir>/remote-control.token` | Bearer token file, generated on first start with mode `0600` |
 
