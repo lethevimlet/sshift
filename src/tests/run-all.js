@@ -5,11 +5,12 @@
  * with its own HOME, data folder and free port, so it never touches an
  * installed sshift, and always stops it again. The end-to-end tests start
  * their own servers and run in Chrome and in Firefox. The phone tests run last,
- * in Chrome on an Android emulator (Linux with KVM).
+ * in Chrome on an Android emulator (Linux with KVM). The service tests run
+ * sshift as a systemd service in a container (Linux with Docker).
  *
  * `npm run test:all app chrome` runs only a part: `app` is the unit,
  * integration and browser tests, `chrome` and `firefox` the end-to-end tests
- * in that browser, `android` the phone tests. With CI set (small computers)
+ * in that browser, `android` the phone tests, `service` the service tests. With CI set (small computers)
  * nothing runs at once. Nothing here tests an iPhone.
  */
 const fs = require('fs');
@@ -18,6 +19,8 @@ const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const { startIsolatedApp } = require('./helpers/isolated-app');
 const { emulatorProblem } = require('./helpers/android-emulator');
+const { systemdProblem, removeSystemdContainer } = require('./helpers/systemd-container');
+const { keeperFile, readJson } = require('../server/session-keeper/state');
 const { teardown: removeSshContainer } = require('./global-setup');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -62,7 +65,7 @@ async function appTests() {
   const app = await startIsolatedApp({ withBrowser: false });
   try {
     return await jest('Unit, integration and browser tests',
-      ['--runInBand', '--testPathIgnorePatterns', '/node_modules/', '/src/tests/helpers/', '/src/tests/e2e/', '/src/tests/phone/'],
+      ['--runInBand', '--testPathIgnorePatterns', '/node_modules/', '/src/tests/helpers/', '/src/tests/e2e/', '/src/tests/phone/', '/src/tests/service/'],
       { SERVER_URL: app.url });
   } finally {
     await app.stop();
@@ -83,16 +86,35 @@ const phoneTests = () => jest('Phone tests on Android',
   ['--runInBand', '--testPathIgnorePatterns', '/node_modules/', '--testPathPatterns', 'src/tests/phone'],
   { SKIP_SSH_TESTS: 'true' });
 
+const serviceTests = () => jest('Service tests with systemd',
+  ['--runInBand', '--testPathIgnorePatterns', '/node_modules/', '--testPathPatterns', 'src/tests/service'],
+  { SKIP_SSH_TESTS: 'true' });
+
+// The session keepers of servers whose test was interrupted.
+function endKeepers(folder) {
+  for (const entry of fs.readdirSync(folder)) {
+    const dataDir = path.join(folder, entry, 'data');
+    const names = fs.existsSync(dataDir) ? fs.readdirSync(dataDir) : [];
+    for (const name of names) {
+      const [, port] = name.match(/^session-keeper-(\d+)\.json$/) || [];
+      const { pid } = (port && readJson(keeperFile(dataDir, port))) || {};
+      try { if (pid) process.kill(pid, 'SIGTERM'); } catch (_) { /* already gone */ }
+    }
+  }
+}
+
 const SUITES = {
   app: [appTests], chrome: endToEnd('chrome'), firefox: endToEnd('firefox'),
-  android: [phoneTests]
+  service: [serviceTests], android: [phoneTests]
 };
 
 // What this computer can run.
 function defaultSuites() {
   const problem = emulatorProblem();
   if (problem) console.warn(`NOT TESTED: Android. The emulator ${problem}.`);
-  return ['app', 'chrome', 'firefox', ...(problem ? [] : ['android'])];
+  const noService = systemdProblem();
+  if (noService) console.warn(`NOT TESTED: sshift as a systemd service. It ${noService}.`);
+  return ['app', 'chrome', 'firefox', ...(noService ? [] : ['service']), ...(problem ? [] : ['android'])];
 }
 
 async function main() {
@@ -100,6 +122,7 @@ async function main() {
   const unknown = names.filter((name) => !SUITES[name]);
   if (unknown.length) throw new Error(`Unknown: ${unknown}. Choose from: ${Object.keys(SUITES).join(', ')}`);
   if (names.includes('android') && emulatorProblem()) throw new Error(`The Android emulator ${emulatorProblem()}`);
+  if (names.includes('service') && systemdProblem()) throw new Error(`The service test ${systemdProblem()}`);
   const suites = names.length ? names : defaultSuites();
   const runs = suites.filter((name) => name !== 'android').flatMap((name) => SUITES[name]);
   // Not together with the others: a phone needs a lot of memory.
@@ -122,6 +145,8 @@ async function main() {
     for (const run of [...runs, ...phoneRuns]) passed = await start(run) && passed;
     return passed;
   } finally {
+    endKeepers(folder);
+    if (interrupted && suites.includes('service')) removeSystemdContainer();
     fs.rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
   }
 }

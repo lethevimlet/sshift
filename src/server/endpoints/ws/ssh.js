@@ -4,7 +4,7 @@
 
 const { loadConfig, getStickySetting, getScrollback } = require('../../utils/config');
 const { wasRecentlyClosed, addTab, getTab, addSocketToTab, removeSocketFromTab, removeTab, getTabOrder, setCloseTimer, clearCloseTimer, getCloseTimer } = require('../../utils/tab-manager');
-const { sshManager } = require('../../services');
+const { sshManager, reopenTabs } = require('../../services');
 const pluginManager = require('../../plugins/plugin-manager');
 
 // Per-session rate limiting for ssh-request-sync. A non-controller could
@@ -37,7 +37,10 @@ function registerSSHHandlers(socket, io) {
       hasPassword: !!data.password,
       hasPrivateKey: !!data.privateKey
     }));
-    
+
+    // A tab from before a restart: one browser connects it, the others join.
+    if (reopenTabs.isLost(data.sessionId)) return reopenTabs.joinLost(io, socket, data.sessionId, data);
+
     try {
       // Get SSH keepalive settings from config
       const config = loadConfig();
@@ -103,6 +106,8 @@ function registerSSHHandlers(socket, io) {
       // Add this socket to the tab's active sockets
       addSocketToTab(data.sessionId, socket.id);
       // Note: ssh-joined is emitted by joinSession() with noTerminalState flag
+    } else if (reopenTabs.isLost(data.sessionId) && reopenTabs.joinLost(io, socket, data.sessionId)) {
+      console.log('[SSH] The session connects again first:', data.sessionId);
     } else {
       socket.emit('ssh-error', { message: 'Session not found', sessionId: data.sessionId, closed: wasRecentlyClosed(data.sessionId) });
     }
@@ -143,6 +148,13 @@ function registerSSHHandlers(socket, io) {
         rows: state.rows,
         encoded: true,
         partial: !!state.partial
+      });
+    } else if (reopenTabs.isLost(data.sessionId)) {
+      // Joining it brings the screen as soon as it is connected again.
+      socket.emit('ssh-error', {
+        sessionId: data.sessionId,
+        message: 'The session is not connected yet',
+        advisory: true
       });
     } else if (sshManager.hasSession && sshManager.hasSession(data.sessionId)) {
       // The session exists but its screen could not be serialized right

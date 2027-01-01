@@ -4,7 +4,7 @@
 
 const { loadConfig, getStickySetting } = require('../../utils/config');
 const { wasRecentlyClosed, addTab, getTab, removeTab, addSocketToTab, removeSocketFromTab, clearCloseTimer, setCloseTimer } = require('../../utils/tab-manager');
-const { sftpManager } = require('../../services');
+const { sftpManager, reopenTabs } = require('../../services');
 
 /**
  * Register SFTP WebSocket handlers
@@ -14,6 +14,9 @@ const { sftpManager } = require('../../services');
 function registerSFTPHandlers(socket, io) {
   // SFTP connection
   socket.on('sftp-connect', async (data) => {
+    // A tab from before a restart: one browser connects it, the others join.
+    if (reopenTabs.isLost(data.sessionId)) return reopenTabs.joinLost(io, socket, data.sessionId, data);
+
     try {
       console.log('[SFTP] Received sftp-connect with sessionId:', data.sessionId);
       
@@ -76,6 +79,8 @@ function registerSFTPHandlers(socket, io) {
       // Add this socket to the tab's active sockets
       addSocketToTab(data.sessionId, socket.id);
       socket.emit('sftp-joined', { sessionId: data.sessionId });
+    } else if (reopenTabs.isLost(data.sessionId) && reopenTabs.joinLost(io, socket, data.sessionId)) {
+      console.log('[SFTP] The session connects again first:', data.sessionId);
     } else {
       socket.emit('sftp-error', { message: 'Session not found', sessionId: data.sessionId, closed: wasRecentlyClosed(data.sessionId) });
     }

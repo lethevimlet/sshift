@@ -16,6 +16,7 @@ async function startFakeSshServer({ echo = false } = {}) {
   const files = createFiles();
   const sessions = new Map(); // user name -> { stream, received, cols, rows }
   const clients = new Set();
+  const logins = []; // user name of every login
   // Not with the generator of ssh2: some of its keys can't be read back.
   const { privateKey: hostKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -30,6 +31,7 @@ async function startFakeSshServer({ echo = false } = {}) {
     client.on('error', () => {});
     client.on('close', () => clients.delete(client));
     client.on('ready', () => {
+      logins.push(user);
       client.on('session', (accept) => {
         const session = accept();
         const state = { stream: null, received: '', cols: 0, rows: 0 };
@@ -61,8 +63,16 @@ async function startFakeSshServer({ echo = false } = {}) {
   return {
     port: server.address().port,
     files,
+    logins,
+    connections: () => clients.size,
     session: (user) => sessions.get(user),
     print: (user, text) => sessions.get(user).stream.write(text),
+    // As if the user typed `exit`.
+    end: (user) => {
+      const { stream } = sessions.get(user);
+      stream.exit(0);
+      stream.end();
+    },
     stop: async () => {
       for (const client of clients) client.end();
       await new Promise((resolve) => server.close(resolve));

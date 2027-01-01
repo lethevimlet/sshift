@@ -93,7 +93,7 @@ All CI workflows enforce both supply chain policies:
 - **`.github/workflows/ci.yml`** — Runs on PRs and pushes to main/develop:
   - Installs dependencies with `sfw pnpm install --frozen-lockfile` (Socket scanning + time gate)
   - Runs `npm run test:all` on Linux, macOS and Windows: unit, integration, browser and end-to-end tests against an isolated server that it starts and stops itself
-  - Doesn't run the phone tests: the Android ones run with `npm run test:all` on a Linux computer with KVM. Nothing tests iPhones automatically
+  - Doesn't run the phone tests and the systemd service tests: `npm run test:all` runs them on a Linux computer with KVM (Android) and Docker (systemd). Nothing tests iPhones, launchd or the Windows Task Scheduler automatically
 - **`.github/workflows/npm-publish.yml`** — Runs on push to main when `package.json` changes:
   - Installs dependencies with `sfw pnpm install --frozen-lockfile` (Socket scanning + time gate)
   - Publishes to npm with provenance
@@ -158,6 +158,15 @@ The project includes installation scripts for easy setup:
 - Can be symlinked to `/usr/local/bin` or run directly
 - Loads environment variables from `.env` files
 - Starts the server on the configured port
+
+- `--stop` also ends the session keeper and the SSH sessions it holds; `--restart` keeps them
+
+### Session keeper (`src/server/session-keeper/`)
+- A separate process per port that holds the SSH connections, so they survive a restart or update of the server. The server starts it with the first SSH session, and a new server picks the sessions up
+- It can outlive several sshift versions: a change to its messages must still work with a keeper of an older version (`PROTOCOL` in `channel.js`)
+- It ends by itself when no server came back for 15 minutes
+- Tests that start a server must end its keeper too, also when they fail (`sshift --dev --stop` with the same `HOME` and `SSHIFT_DATA_DIR`)
+- What survives and what doesn't: `docs/installation.md`, "Sessions During Updates and Restarts"
 
 ### Port Configuration
 - **Default port**: 8022 (production)

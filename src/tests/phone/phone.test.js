@@ -1,5 +1,5 @@
 /**
- * Links and selecting on a phone (issue #1), with a real touch screen
+ * Links, selecting (issue #1) and scrollbars (issue #2) on a phone, with a real touch screen
  * keyboard and a real phone browser: Chrome on an Android emulator.
  *
  * `npm run test:all android`. The end-to-end tests check the same in desktop
@@ -178,6 +178,21 @@ describe('on an Android phone', () => {
       selected, copied: (await phone.evaluate(() => window.__copied)).trim(),
       keyboardOpen: await phone.keyboardOpen(), moved: Math.round(after.y - word.y)
     }).toEqual({ selected: 'word75 end75', copied: 'word75 end75', keyboardOpen: true, moved: 0 });
+  }, 180000);
+
+  test('with the keyboard open only the scrollbar on the right shows (issue #2)', async () => {
+    await openKeyboardOverText();
+
+    const bars = await phone.evaluate(() => {
+      const { element } = window.app.sessions.get(window.app.activeSessionId).terminal;
+      const size = (direction) => {
+        const { width, height } = element.querySelector(`.scrollbar.${direction} .slider`).getBoundingClientRect();
+        return [width, height];
+      };
+      return { bottom: size('horizontal'), right: size('vertical').every((length) => length > 0) };
+    });
+
+    expect({ ...bars, keyboardOpen: await phone.keyboardOpen() }).toEqual({ bottom: [0, 0], right: true, keyboardOpen: true });
   }, 180000);
 
   test('selecting does not open a keyboard that was closed', async () => {

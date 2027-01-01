@@ -146,8 +146,8 @@ sshift --help               Show help message
 | `--port <port>` | `-p` | Server port (default: 8022, dev: 3000) |
 | `--bind <addr>` | `-b` | Bind address (default: 0.0.0.0) |
 | `--dev` | `-d` | Development mode — uses `devPort` from config (default 3000) and a separate PID file so dev and production instances can run side-by-side |
-| `--stop` | `-s` | Stop running instance |
-| `--restart` | `-r` | Restart running instance |
+| `--stop` | `-s` | Stop running instance and close its SSH sessions |
+| `--restart` | `-r` | Restart running instance; its SSH sessions stay open |
 | `--status` | | Check running status |
 | `--help` | `-h` | Show help message |
 
@@ -181,6 +181,42 @@ You can also set `NODE_ENV=development` directly:
 ```bash
 NODE_ENV=development sshift
 ```
+
+## Sessions During Updates and Restarts
+
+Open SSH sessions survive an update or restart of sshift. A second small process,
+the session keeper, holds the connections, so programs keep running and the
+output that arrives meanwhile is there when the page is back. There is nothing
+to switch on.
+
+| What happens | SSH sessions |
+|--------------|--------------|
+| Update from Settings or with the installer, `sshift --restart`, `systemctl restart sshift`, a crash of sshift | Stay open |
+| `systemctl stop sshift` | Stay open for 15 minutes, in case sshift comes back. Later, the tabs connect again |
+| `sshift --stop`, the installer's stop and uninstall | Closed, and their tabs too |
+| The computer restarts, or a Docker container is replaced | Closed. The tabs come back and connect again, with a notice in the terminal |
+
+- **The first update** to a version with the session keeper still closes the open
+  sessions: the old version has none.
+- **Tabs that connect again** use the password or key of their bookmark, or the one
+  the browser still has. Otherwise sshift asks for it. Programs that ran in
+  the old session are gone.
+- **SFTP tabs** always connect again.
+- With `sticky` set to `false`, a session closes if no browser is back within a
+  minute of the restart.
+
+### Your own systemd service
+
+systemd ends every process of a service with it, also the session keeper. As
+root, sshift moves the keeper out of the service by itself. If the service runs
+as another user, add this to it (the installer does):
+
+```ini
+[Service]
+KillMode=process
+```
+
+Then run `sudo systemctl daemon-reload`.
 
 ## Port Configuration
 

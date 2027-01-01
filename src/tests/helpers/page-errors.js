@@ -4,17 +4,19 @@
  *
  * Call `failOnPageErrors()` once in a describe block, before other
  * `afterEach` hooks that close the page, and `watch(page)` for every page.
- * A test that causes an error on purpose names it with `expectError`.
+ * A test that causes an error on purpose names it with `expectError`, one that
+ * may cause it with `allowError`.
  */
 function failOnPageErrors() {
   let errors = [];
   let expected = [];
+  let allowed = [];
 
-  beforeEach(() => { errors = []; expected = []; });
+  beforeEach(() => { errors = []; expected = []; allowed = []; });
   afterEach(() => {
     const seen = (pattern) => errors.some((error) => pattern.test(error));
     const report = {
-      unexpected: errors.filter((error) => !expected.some((pattern) => pattern.test(error))),
+      unexpected: errors.filter((error) => ![...expected, ...allowed].some((pattern) => pattern.test(error))),
       missing: expected.filter((pattern) => !seen(pattern)).map(String)
     };
     expect(report).toEqual({ unexpected: [], missing: [] });
@@ -28,7 +30,8 @@ function failOnPageErrors() {
       });
       return page;
     },
-    expectError(pattern) { expected.push(pattern); }
+    expectError(pattern) { expected.push(pattern); },
+    allowError(pattern) { allowed.push(pattern); }
   };
 }
 

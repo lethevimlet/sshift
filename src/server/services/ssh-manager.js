@@ -1,12 +1,10 @@
 const { Client } = require('ssh2');
-const { Terminal } = require('@xterm/headless');
-const { SerializeAddon } = require('@xterm/addon-serialize');
+const { createHeadlessTerminal } = require('../utils/headless-terminal');
 
 // Screen-sync payload cap (raw, pre-base64) and the scrollback tiers tried
 // when the full history is larger than that. See _serializeForSync().
 const SYNC_FULL_MAX_BYTES = 768 * 1024;
 const SYNC_SCROLLBACK_TIERS = [2000, 500, 100, 0];
-const { Unicode11Addon } = require('@xterm/addon-unicode11');
 const pluginManager = require('../plugins/plugin-manager');
 const { convertKeyIfNeeded } = require('../utils/key-converter');
 const { resolveConnectionSecrets } = require('../utils/secrets');
@@ -20,6 +18,11 @@ class SSHManager {
     this.batchMaxSize = 128 * 1024; // 128KB max batch size - send immediately if exceeded
     // Socket.io instance (set via setIO method)
     this.io = null;
+    // Makes the SSH connection. The server replaces it with one that lives in
+    // the session keeper and so survives a restart (see session-keeper/).
+    this.createClient = () => new Client();
+    // Called with the id of a session whose keeper is gone.
+    this.onSessionLost = null;
   }
 
   // Set the socket.io instance (called from server initialization)
@@ -47,69 +50,29 @@ class SSHManager {
       }
     }
 
-    return new Promise((resolve, reject) => {
-      const conn = new Client();
-      const sessionId = options.sessionId || require('uuid').v4();
+    const sessionId = options.sessionId || require('uuid').v4();
+    const info = {
+      sessionId,
+      name: options.name || 'SSH',
+      host: options.host,
+      port: options.port || 22,
+      username: options.username,
+      scrollback: options.scrollback || 10000,
+      connectedAt: Date.now()
+    };
+    const conn = await this.createClient(info);
 
+    return new Promise((resolve, reject) => {
       console.log(`[SSH] Attempting connection to ${options.username}@${options.host}:${options.port || 22}`);
 
-      const cols = options.cols || 80;
-      const rows = options.rows || 24;
-      
-      // Create a headless terminal to maintain state
-      const scrollback = options.scrollback || 10000;
-      const terminal = new Terminal({
-        cols: cols,
-        rows: rows,
-        scrollback: scrollback,
-        allowProposedApi: true,
-        logLevel: 'off'
+      const session = this._createSession(conn, info, {
+        cols: options.cols || 80,
+        rows: options.rows || 24,
+        socket
       });
-      
-      // Use Unicode 11 width rules so the headless terminal's character-width
-      // calculations match the remote PTY. Without this, wide/ambiguous-width
-      // characters (CJK, emojis, box-drawing) would be sized differently,
-      // causing the serialized screen state to be misaligned when sent to
-      // clients that also use Unicode 11.
-      const unicode11Addon = new Unicode11Addon();
-      terminal.loadAddon(unicode11Addon);
-      terminal.unicode.activeVersion = '11';
-      
-      // Create serialize addon for terminal state
-      const serializeAddon = new SerializeAddon();
-      terminal.loadAddon(serializeAddon);
-
-      const session = {
-        id: sessionId,
-        conn: conn,
-        stream: null,
-        socket: socket,
-        sockets: new Set([socket.id]), // Track all connected sockets for this session
-        controllerSocket: socket.id, // The socket that has control (first client gets control)
-        cols: cols,
-        rows: rows,
-        terminal: terminal, // Headless terminal for state management
-        serializeAddon: serializeAddon, // Serialize addon for syncing state
-        // Connection info for sessions API
-        host: options.host,
-        port: options.port || 22,
-        username: options.username,
-        connectedAt: Date.now(),
-        // Data batching state
-        dataChunks: [], // Array of raw Buffers for outgoing data
-        dataBufferSize: 0, // Running total of chunk byte lengths for size checks
-        batchTimer: null, // Timer for batched sends
-        lastDataTime: 0, // Timestamp of last data received
-        // Streaming UTF-8 decoder that carries incomplete bytes across
-        // flushes. If a multi-byte character is split between two SSH
-        // data events and the first half is flushed before the second
-        // arrives, toString('utf8') would replace the partial byte with
-        // \uFFFD. The streaming decoder instead carries the partial byte
-        // forward until the character is complete.
-        decoder: new TextDecoder('utf-8'),
-        writeQueue: null, // Queue for writes when stream is congested
-        drainListener: false // Whether a drain listener is active
-      };
+      session.sockets.add(socket.id);
+      session.controllerSocket = socket.id; // first client gets control
+      if (options.notice) session.terminal.write(options.notice);
 
       const config = {
         host: options.host,
@@ -166,133 +129,16 @@ class SSHManager {
             return;
           }
 
-          session.stream = stream;
-          // A client-chosen id can collide (two browsers recreating the
-          // same expired session after a restart). Retire the previous
-          // connection so it cannot keep feeding or tearing down this id.
-          const previous = this.sessions.get(sessionId);
-          if (previous && previous !== session) {
-            console.warn(`[SSH] Replacing existing session with the same id: ${sessionId}`);
-            previous.replaced = true;
-            if (previous.batchTimer) clearTimeout(previous.batchTimer);
-            if (previous.exitTimer) clearTimeout(previous.exitTimer);
-            try { previous.stream && previous.stream.destroy(); } catch (_) {}
-            try { previous.conn && previous.conn.end(); } catch (_) {}
-            try { previous.terminal && previous.terminal.dispose(); } catch (_) {}
-          }
-          this.sessions.set(sessionId, session);
-          const isCurrent = () => this.sessions.get(sessionId) === session;
-          
+          this._startSession(session, stream);
           // Join the session room to receive broadcasts
           socket.join(`session-${sessionId}`);
           console.log(`[SSH] Shell started: ${sessionId}`);
-
-          // Notify plugins about new session
-          pluginManager.onSessionConnect(sessionId, {
-            host: options.host,
-            port: options.port || 22,
-            username: options.username,
-            name: options.name || 'SSH',
-          });
-
-          // Handle stream data with batching to reduce socket events
-          // This prevents performance issues when multiple clients are connected.
-          // Buffer raw bytes rather than converting to strings immediately —
-          // this avoids corrupting multi-byte UTF-8 characters that span
-          // chunk boundaries (each .toString('utf8') would replace the
-          // incomplete halves with U+FFFD).
-          stream.on('data', (data) => {
-            if (isCurrent()) this.bufferData(sessionId, data);
-          });
-
-          stream.stderr.on('data', (data) => {
-            if (isCurrent()) this.bufferData(sessionId, data);
-          });
-
-          stream.on('close', () => {
-            console.log(`[SSH] Stream closed: ${sessionId}`);
-            if (!isCurrent()) return;
-            if (session.exitTimer) {
-              clearTimeout(session.exitTimer);
-              session.exitTimer = null;
-            }
-            this.flushData(sessionId);
-            this.broadcastToSession(sessionId, 'ssh-disconnected', { sessionId });
-            this.disconnect(sessionId);
-            removeTab(sessionId);
-            if (this.io) {
-              this.io.emit('tab-closed', { sessionId });
-              this.io.emit('sessions-updated');
-            }
-          });
-
-          stream.on('exit', (code, signal) => {
-            console.log(`[SSH] Stream exit: ${sessionId}, code: ${code}, signal: ${signal}`);
-            if (!isCurrent()) return;
-            this.broadcastToSession(sessionId, 'ssh-exit', { sessionId, code, signal });
-            // Remote process exited. The ssh2 channel normally fires
-            // `close` shortly after, but if it doesn't (network drop,
-            // half-open socket) the session would linger in the map
-            // forever, freezing sticky clients that reattach to it.
-            // Arm a 500ms safety timer to force teardown if `close`
-            // doesn't fire.
-            if (session.exitTimer) clearTimeout(session.exitTimer);
-            session.exitTimer = setTimeout(() => {
-              console.warn(`[SSH] Stream close did not fire after exit; forcing disconnect for ${sessionId}`);
-              this.disconnect(sessionId);
-              if (this.io) {
-                this.io.emit('tab-closed', { sessionId });
-                this.io.emit('sessions-updated');
-              }
-            }, 500);
-          });
-
-          stream.on('error', (err) => {
-            console.error(`[SSH] Stream error: ${sessionId}`, err);
-            this.broadcastToSession(sessionId, 'ssh-error', { sessionId, message: err.message });
-          });
-
           resolve(sessionId);
         });
       });
 
-      // ssh2 emits conn 'error' then 'close' BEFORE the channel's own
-      // 'close' on a network drop / keepalive timeout. Tear down through
-      // disconnect() (idempotent) so the headless terminal, line buffers
-      // and plugin state are released too, not just the map entry; and
-      // only when this connection still owns the id.
-      const teardown = () => {
-        if (this.sessions.get(sessionId) === session) {
-          this.broadcastToSession(sessionId, 'ssh-disconnected', { sessionId });
-          this.disconnect(sessionId);
-        } else if (session.replaced) {
-          return;
-        } else {
-          try { session.terminal && session.terminal.dispose(); } catch (_) {}
-          // Another live connection owns this id: leave its tab alone.
-          if (this.sessions.has(sessionId)) return;
-        }
-        removeTab(sessionId);
-        if (this.io) {
-          this.io.emit('tab-closed', { sessionId });
-          this.io.emit('sessions-updated');
-        }
-      };
-
-      conn.on('error', (err) => {
-        console.error(`[SSH] Connection error: ${err.message}`);
-        if (!session.replaced) socket.emit('ssh-error', { sessionId, message: err.message });
-        teardown();
-        reject(err);
-      });
-
-      conn.on('close', () => {
-        console.log(`[SSH] Connection closed: ${sessionId}`);
-        teardown();
-        // A connection that closes before the shell opened never settles
-        // otherwise (no error event), leaving ssh-connect hanging.
-        reject(new Error('Connection closed'));
-      });
+      // A tab that connects again after a restart stays open if that fails.
+      this._watchConnection(session, { socket, keepTab: options.reopening, onEnd: reject });
 
       try {
         conn.connect(config);
@@ -300,6 +146,200 @@ class SSHManager {
         console.error(`[SSH] Connect exception: ${err.message}`);
         reject(err);
       }
+    });
+  }
+
+  /**
+   * Takes over a session that the keeper held while the server restarted.
+   * Resolves when its screen is complete, so that browsers can join.
+   */
+  async adopt({ conn, stream, info, cols, rows, screen }) {
+    const noop = () => {};
+    const socket = { id: null, emit: noop }; // nobody: the first browser to join gets control
+    const session = this._createSession(conn, info, { cols, rows, socket });
+    const complete = new Promise((resolve) => session.terminal.write(screen, resolve));
+    this._watchConnection(session, { socket });
+    this._startSession(session, stream);
+    console.log(`[SSH] Session resumed: ${info.sessionId}`);
+    conn.release();
+    await complete;
+  }
+
+  _createSession(conn, info, { cols, rows, socket }) {
+    // Create a headless terminal to maintain state
+    const { terminal, serializeAddon } = createHeadlessTerminal({ cols, rows, scrollback: info.scrollback });
+    return {
+      id: info.sessionId,
+      conn: conn,
+      stream: null,
+      socket: socket,
+      sockets: new Set(), // Track all connected sockets for this session
+      controllerSocket: null, // The socket that has control
+      cols: cols,
+      rows: rows,
+      terminal: terminal, // Headless terminal for state management
+      serializeAddon: serializeAddon, // Serialize addon for syncing state
+      // Connection info for sessions API
+      name: info.name,
+      host: info.host,
+      port: info.port,
+      username: info.username,
+      connectedAt: info.connectedAt,
+      // Data batching state
+      dataChunks: [], // Array of raw Buffers for outgoing data
+      dataBufferSize: 0, // Running total of chunk byte lengths for size checks
+      batchTimer: null, // Timer for batched sends
+      lastDataTime: 0, // Timestamp of last data received
+      // Streaming UTF-8 decoder that carries incomplete bytes across
+      // flushes. If a multi-byte character is split between two SSH
+      // data events and the first half is flushed before the second
+      // arrives, toString('utf8') would replace the partial byte with
+      // \uFFFD. The streaming decoder instead carries the partial byte
+      // forward until the character is complete.
+      decoder: new TextDecoder('utf-8'),
+      writeQueue: null, // Queue for writes when stream is congested
+      drainListener: false // Whether a drain listener is active
+    };
+  }
+
+  // The shell is open: from here on the session exists for everybody.
+  _startSession(session, stream) {
+    const sessionId = session.id;
+    session.stream = stream;
+    // A client-chosen id can collide (two browsers recreating the
+    // same expired session after a restart). Retire the previous
+    // connection so it cannot keep feeding or tearing down this id.
+    const previous = this.sessions.get(sessionId);
+    if (previous && previous !== session) {
+      console.warn(`[SSH] Replacing existing session with the same id: ${sessionId}`);
+      previous.replaced = true;
+      if (previous.batchTimer) clearTimeout(previous.batchTimer);
+      if (previous.exitTimer) clearTimeout(previous.exitTimer);
+      try { previous.stream && previous.stream.destroy(); } catch (_) {}
+      try { previous.conn && previous.conn.end(); } catch (_) {}
+      try { previous.terminal && previous.terminal.dispose(); } catch (_) {}
+    }
+    this.sessions.set(sessionId, session);
+    const isCurrent = () => this.sessions.get(sessionId) === session;
+
+    // Notify plugins about new session
+    pluginManager.onSessionConnect(sessionId, {
+      host: session.host,
+      port: session.port,
+      username: session.username,
+      name: session.name,
+    });
+
+    // Handle stream data with batching to reduce socket events
+    // This prevents performance issues when multiple clients are connected.
+    // Buffer raw bytes rather than converting to strings immediately —
+    // this avoids corrupting multi-byte UTF-8 characters that span
+    // chunk boundaries (each .toString('utf8') would replace the
+    // incomplete halves with U+FFFD).
+    stream.on('data', (data) => {
+      if (isCurrent()) this.bufferData(sessionId, data);
+    });
+
+    stream.stderr.on('data', (data) => {
+      if (isCurrent()) this.bufferData(sessionId, data);
+    });
+
+    stream.on('close', () => {
+      console.log(`[SSH] Stream closed: ${sessionId}`);
+      if (!isCurrent()) return;
+      if (session.exitTimer) {
+        clearTimeout(session.exitTimer);
+        session.exitTimer = null;
+      }
+      this.flushData(sessionId);
+      this.broadcastToSession(sessionId, 'ssh-disconnected', { sessionId });
+      this.disconnect(sessionId);
+      removeTab(sessionId);
+      if (this.io) {
+        this.io.emit('tab-closed', { sessionId });
+        this.io.emit('sessions-updated');
+      }
+    });
+
+    stream.on('exit', (code, signal) => {
+      console.log(`[SSH] Stream exit: ${sessionId}, code: ${code}, signal: ${signal}`);
+      if (!isCurrent()) return;
+      this.broadcastToSession(sessionId, 'ssh-exit', { sessionId, code, signal });
+      // Remote process exited. The ssh2 channel normally fires
+      // `close` shortly after, but if it doesn't (network drop,
+      // half-open socket) the session would linger in the map
+      // forever, freezing sticky clients that reattach to it.
+      // Arm a 500ms safety timer to force teardown if `close`
+      // doesn't fire.
+      if (session.exitTimer) clearTimeout(session.exitTimer);
+      session.exitTimer = setTimeout(() => {
+        console.warn(`[SSH] Stream close did not fire after exit; forcing disconnect for ${sessionId}`);
+        this.disconnect(sessionId);
+        if (this.io) {
+          this.io.emit('tab-closed', { sessionId });
+          this.io.emit('sessions-updated');
+        }
+      }, 500);
+    });
+
+    stream.on('error', (err) => {
+      console.error(`[SSH] Stream error: ${sessionId}`, err);
+      this.broadcastToSession(sessionId, 'ssh-error', { sessionId, message: err.message });
+    });
+  }
+
+  // `onEnd` is called with an error whenever the connection ends; that only
+  // matters to somebody who still waits for it to open.
+  _watchConnection(session, { socket, keepTab = false, onEnd = () => {} }) {
+    const { conn, id: sessionId } = session;
+
+    // ssh2 emits conn 'error' then 'close' BEFORE the channel's own
+    // 'close' on a network drop / keepalive timeout. Tear down through
+    // disconnect() (idempotent) so the headless terminal, line buffers
+    // and plugin state are released too, not just the map entry; and
+    // only when this connection still owns the id.
+    const teardown = () => {
+      if (this.sessions.get(sessionId) === session) {
+        this.broadcastToSession(sessionId, 'ssh-disconnected', { sessionId });
+        this.disconnect(sessionId);
+      } else if (session.replaced) {
+        return;
+      } else {
+        try { session.terminal && session.terminal.dispose(); } catch (_) {}
+        // Another live connection owns this id: leave its tab alone.
+        if (this.sessions.has(sessionId)) return;
+        if (keepTab && !session.stream) return;
+      }
+      removeTab(sessionId);
+      if (this.io) {
+        this.io.emit('tab-closed', { sessionId });
+        this.io.emit('sessions-updated');
+      }
+    };
+
+    conn.on('error', (err) => {
+      console.error(`[SSH] Connection error: ${err.message}`);
+      if (!session.replaced) socket.emit('ssh-error', { sessionId, message: err.message });
+      teardown();
+      onEnd(err);
+    });
+
+    conn.on('close', () => {
+      console.log(`[SSH] Connection closed: ${sessionId}`);
+      teardown();
+      // A connection that closes before the shell opened never settles
+      // otherwise (no error event), leaving ssh-connect hanging.
+      onEnd(new Error('Connection closed'));
+    });
+
+    // The keeper that held the connection is gone. Nobody ended the session,
+    // so its tab stays and connects again.
+    conn.on('lost', () => {
+      const wasOpen = this.sessions.get(sessionId) === session;
+      if (wasOpen) this._release(sessionId);
+      else try { session.terminal.dispose(); } catch (_) {}
+      onEnd(new Error('The session keeper ended'));
+      if (wasOpen && this.onSessionLost) this.onSessionLost(sessionId);
     });
   }
 
@@ -753,43 +793,48 @@ if (this.io) {
 
   disconnect(sessionId) {
     const session = this.sessions.get(sessionId);
-    if (session) {
-      // Clear any pending batch timer
-      if (session.batchTimer) {
-        clearTimeout(session.batchTimer);
-        session.batchTimer = null;
-      }
-      // Clear any pending exit-safety timer
-      if (session.exitTimer) {
-        clearTimeout(session.exitTimer);
-        session.exitTimer = null;
-      }
-      // Flush any remaining incomplete UTF-8 bytes from the streaming
-      // decoder. Passing { stream: false } (or no option) signals the
-      // decoder that the stream has ended, emitting any buffered bytes
-      // as replacement characters — there should be none in a clean
-      // disconnect, but this prevents a memory leak.
-      try { session.decoder.decode(new Uint8Array(0)); } catch (_) {}
-      if (session.stream) {
-        try { session.stream.end(); } catch (_) {}
-        // Also call destroy() to force teardown of half-open sockets.
-        // end() only signals EOF and waits for the peer to acknowledge;
-        // if the remote is unreachable, end() alone can leave a
-        // half-open socket pinning the session in the map until GC.
-        try { session.stream.destroy(); } catch (_) {}
-      }
-      if (session.conn) {
-        try { session.conn.end(); } catch (_) {}
-      }
-      // Dispose of the headless terminal
-      if (session.terminal) {
-        session.terminal.dispose();
-      }
-      this.sessions.delete(sessionId);
-      removeTab(sessionId);
-      // Notify plugins about disconnect
-      pluginManager.onSessionDisconnect(sessionId);
+    if (!session) return;
+    this._release(sessionId);
+    removeTab(sessionId);
+  }
+
+  // Ends a session and forgets it, but not its tab.
+  _release(sessionId) {
+    const session = this.sessions.get(sessionId);
+    // Clear any pending batch timer
+    if (session.batchTimer) {
+      clearTimeout(session.batchTimer);
+      session.batchTimer = null;
     }
+    // Clear any pending exit-safety timer
+    if (session.exitTimer) {
+      clearTimeout(session.exitTimer);
+      session.exitTimer = null;
+    }
+    // Flush any remaining incomplete UTF-8 bytes from the streaming
+    // decoder. Passing { stream: false } (or no option) signals the
+    // decoder that the stream has ended, emitting any buffered bytes
+    // as replacement characters — there should be none in a clean
+    // disconnect, but this prevents a memory leak.
+    try { session.decoder.decode(new Uint8Array(0)); } catch (_) {}
+    if (session.stream) {
+      try { session.stream.end(); } catch (_) {}
+      // Also call destroy() to force teardown of half-open sockets.
+      // end() only signals EOF and waits for the peer to acknowledge;
+      // if the remote is unreachable, end() alone can leave a
+      // half-open socket pinning the session in the map until GC.
+      try { session.stream.destroy(); } catch (_) {}
+    }
+    if (session.conn) {
+      try { session.conn.end(); } catch (_) {}
+    }
+    // Dispose of the headless terminal
+    if (session.terminal) {
+      session.terminal.dispose();
+    }
+    this.sessions.delete(sessionId);
+    // Notify plugins about disconnect
+    pluginManager.onSessionDisconnect(sessionId);
   }
 
   disconnectAll(socketId) {

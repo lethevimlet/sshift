@@ -232,6 +232,33 @@ stop_app() {
     fi
 }
 
+# End the SSH sessions, which survive a stopped sshift for a while
+end_sessions() {
+    if command_exists sshift; then
+        sshift --stop >/dev/null 2>&1 || true
+    fi
+}
+
+# systemd ends every process of a service with it. The session keeper, which
+# holds the SSH sessions, can only leave a system service as root. For other
+# users systemd has to let it run.
+keep_sessions_on_restart() {
+    local unit="/etc/systemd/system/$SERVICE_NAME.service"
+    [ -f "$unit" ] || return 0
+    local user
+    user=$(sed -n 's/^User=//p' "$unit" | tail -1)
+    if [ -z "$user" ] || [ "$user" = "root" ] || grep -q '^KillMode=' "$unit"; then
+        return 0
+    fi
+    if [ "$SSHIFT_NO_SUDO" = "1" ] && [ "$(id -u)" -ne 0 ]; then
+        warn "Add KillMode=process to $unit to keep SSH sessions open when sshift restarts."
+        return 0
+    fi
+    info "SSH sessions stay open when sshift restarts: adding KillMode=process to $unit"
+    sudo sed -i '/^\[Service\]/a KillMode=process' "$unit"
+    sudo systemctl daemon-reload
+}
+
 start_app() {
     info "Starting sshift..."
 
@@ -680,6 +707,7 @@ RestartSec=10
 WantedBy=multi-user.target
 EOF
 
+        keep_sessions_on_restart
         sudo systemctl daemon-reload
         sudo systemctl enable "$SERVICE_NAME"
         sudo systemctl start "$SERVICE_NAME"
@@ -796,6 +824,7 @@ uninstall_sshift() {
 
     info "Removing autostart configuration..."
     remove_autostart
+    end_sessions
 
     info "Uninstalling sshift..."
     if [ "$(id -u)" -eq 0 ]; then
@@ -875,6 +904,7 @@ main() {
                 ;;
             --stop)
                 stop_app
+                end_sessions
                 exit 0
                 ;;
             --restart)
@@ -918,6 +948,7 @@ main() {
                 echo ""
 
                 info "Updating sshift..."
+                keep_sessions_on_restart
                 update_sshift
                 update_result=$?
 
@@ -966,6 +997,7 @@ main() {
 
     if command_exists sshift; then
         info "sshift is already installed"
+        keep_sessions_on_restart
 
         if ! check_updates; then
             prompt_user "Update sshift? [Y/n] " "y"

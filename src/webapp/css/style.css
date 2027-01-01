@@ -2426,6 +2426,12 @@ body.dragging-tabs .tabs-container {
   max-width: 8px !important;
 }
 
+/* Lines wrap, so nothing ever scrolls sideways. The sizes forced above and for
+   phones would show this unused bar as a small mark at the lower left. */
+.terminal-container .xterm-scrollable-element > .scrollbar.horizontal {
+  display: none !important;
+}
+
 .terminal-container .xterm-scrollable-element > .shadow {
   display: none !important;
 }
