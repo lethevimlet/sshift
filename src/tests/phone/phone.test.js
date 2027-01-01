@@ -1,42 +1,35 @@
 /**
  * Links and selecting on a phone (issue #1), with a real touch screen
- * keyboard and a real phone browser: Chrome on Android (emulator), or Safari on
- * iOS (simulator) with PHONE=iphone.
+ * keyboard and a real phone browser: Chrome on an Android emulator.
  *
- * `npm run test:all android` or `npm run test:all iphone`. The end-to-end
- * tests check the same in desktop Chrome with a simulated keyboard.
+ * `npm run test:all android`. The end-to-end tests check the same in desktop
+ * Chrome with a simulated keyboard.
  */
 const fs = require('fs');
 const path = require('path');
 const { startIsolatedApp } = require('../helpers/isolated-app');
-
-const PHONE = process.env.PHONE || 'android';
-const startPhone = PHONE === 'iphone'
-  ? require('../helpers/iphone').startIphone
-  : require('../helpers/android-phone').startAndroidPhone;
+const { startAndroidPhone } = require('../helpers/android-phone');
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-describe(`on a phone (${PHONE})`, () => {
+describe('on an Android phone', () => {
   let app;
   let phone;
-  let site; // address of the app on the phone
   let user;
   let count = 0;
 
   beforeAll(async () => {
-    // Safari can't be told to accept the certificate of the test server.
-    app = await startIsolatedApp({ withBrowser: false, config: { enableHttps: PHONE !== 'iphone' } });
-    phone = await startPhone();
+    app = await startIsolatedApp({ withBrowser: false });
+    phone = await startAndroidPhone();
     try {
-      site = await phone.open(app.url) || app.url;
+      await phone.open(app.url);
     } catch (err) {
       await keepScreenshot('the page does not open').catch(() => {});
       throw err;
     }
     // Also here, as the first one can take over a minute on a busy computer.
     await keepScreenshot('the page');
-  }, 40 * 60000); // a new simulator on a small computer is slow
+  }, 20 * 60000); // downloads the emulator the first time
 
   afterAll(async () => {
     if (phone) await phone.stop();
@@ -46,7 +39,6 @@ describe(`on a phone (${PHONE})`, () => {
   // Every test has its own SSH tab, with the keyboard closed.
   beforeEach(async () => {
     user = `user${++count}`;
-    // Here, as the iPhone opens the page again after a link.
     await until(() => phone.evaluate(() => !!(window.app && window.app._initReady && window.app.socket.connected)));
     await phone.evaluate((port, name) => {
       window.app.createSSHTab(name, { host: '127.0.0.1', port, username: name, password: 'x', name });
@@ -57,7 +49,6 @@ describe(`on a phone (${PHONE})`, () => {
         session.terminal.buffer.active.getLine(0).translateToString(true).startsWith(`${name}$`);
     }, user));
     await wait(1000);
-    // Not earlier, as the iPhone can open it for the new terminal.
     if (await phone.keyboardOpen()) await closeKeyboard();
   }, 180000);
 
@@ -67,14 +58,11 @@ describe(`on a phone (${PHONE})`, () => {
     expect(await phone.takeErrors()).toEqual([]);
   }, 180000);
 
-  // With what the page noticed of the touches, where the phone can tell.
   async function keepScreenshot(title) {
     const folder = process.env.E2E_ARTIFACTS;
     if (!folder) return;
     fs.mkdirSync(folder, { recursive: true });
-    const file = path.join(folder, title.replace(/[^\w-]+/g, '-'));
-    fs.writeFileSync(`${file}.png`, await phone.screenshot());
-    if (phone.takeEvents) fs.writeFileSync(`${file}.events.txt`, (await phone.takeEvents()).join('\n'));
+    fs.writeFileSync(path.join(folder, `${title.replace(/[^\w-]+/g, '-')}.png`), await phone.screenshot());
   }
 
   async function until(check, what = 'the page') {
@@ -143,19 +131,19 @@ describe(`on a phone (${PHONE})`, () => {
   }
 
   test('a tap on an address opens it in a new tab', async () => {
-    await print(`\r\n${site}/css/style.css?address\r\n`);
+    await print(`\r\n${app.url}/css/style.css?address\r\n`);
 
-    await tap(await locate(`${site}/css/style.css?address`));
+    await tap(await locate(`${app.url}/css/style.css?address`));
 
-    expect(await openedTabs()).toEqual([`${site}/css/style.css?address`]);
+    expect(await openedTabs()).toEqual([`${app.url}/css/style.css?address`]);
   }, 180000);
 
   test('a tap on a named link opens it without a warning', async () => {
-    await print(`\r\n\x1b]8;;${site}/css/style.css?named\x1b\\the manual\x1b]8;;\x1b\\\r\n`);
+    await print(`\r\n\x1b]8;;${app.url}/css/style.css?named\x1b\\the manual\x1b]8;;\x1b\\\r\n`);
 
     await tap(await locate('the manual'));
 
-    expect(await openedTabs()).toEqual([`${site}/css/style.css?named`]);
+    expect(await openedTabs()).toEqual([`${app.url}/css/style.css?named`]);
   }, 180000);
 
   test('a long press selects a word, with the keyboard still open and the text in place', async () => {

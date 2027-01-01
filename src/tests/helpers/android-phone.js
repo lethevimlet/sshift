@@ -1,7 +1,6 @@
 /**
  * Chrome on a real Android system, driven like a person does: touches come
  * from Android and its own keyboard opens. Puppeteer only looks at the page.
- * Same functions as `iphone.js`.
  */
 const puppeteer = require('puppeteer');
 const { startEmulator } = require('./android-emulator');

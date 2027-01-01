@@ -13,7 +13,6 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
-const http = require('http');
 const https = require('https');
 const { promisify } = require('util');
 const { spawn, execFile } = require('child_process');
@@ -38,7 +37,7 @@ async function freePort() {
 
 function answers(url) {
   return new Promise((resolve) => {
-    const req = (url.startsWith('https:') ? https : http).get(url, { rejectUnauthorized: false }, (res) => {
+    const req = https.get(url, { rejectUnauthorized: false }, (res) => {
       res.resume();
       resolve(res.statusCode === 200);
     });
@@ -127,7 +126,7 @@ async function startIsolatedApp({ config = {}, withBrowser = true } = {}) {
     }
   };
 
-  const url = `${config.enableHttps === false ? 'http' : 'https'}://localhost:${port}`;
+  const url = `https://localhost:${port}`;
   try {
     const deadline = Date.now() + 30000;
     while (!await answers(url)) {

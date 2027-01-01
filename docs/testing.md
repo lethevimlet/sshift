@@ -44,7 +44,7 @@ suite against it (the end-to-end tests in Chrome and in Firefox) and stops it
 again, also when a test fails. It never touches an installed sshift or your
 settings. `npm run test:all app chrome` runs only a part of it: `app` (unit,
 integration and browser tests), `chrome` or `firefox` (end-to-end tests),
-`android` or `iphone` (see [Phone tests](#phone-tests-testsphone)).
+`android` (see [Phone tests](#phone-tests-testsphone)).
 
 ### Important: Test Requirements
 
@@ -152,8 +152,8 @@ npm run test:browser
 | Linux, Chrome and Firefox | `npm run test:all` and GitHub Actions |
 | macOS and Windows, Chrome | GitHub Actions: `npm run test:all app chrome` |
 | Android, Chrome | `npm run test:all` on Linux with KVM: an Android emulator |
-| iPhone, Safari | GitHub Actions: `npm run test:all iphone` in Apple's simulator |
-| Physical phones | [By hand](#check-on-a-physical-phone) |
+| iPhone, Safari | Not tested automatically, only [by hand](#check-on-a-physical-phone) |
+| Physical Android phones | [By hand](#check-on-a-physical-phone) |
 
 Firefox skips the phone tests (Puppeteer can't emulate one in it) and the
 WebGL tests (headless Firefox has no WebGL without a graphics driver).
@@ -166,32 +166,17 @@ WebGL tests (headless Firefox has no WebGL without a graphics driver).
 - `npm run test:all android` downloads the Android emulator once (2 GB, to
   `~/Android/Sdk` or `$ANDROID_HOME`) and needs about 3 GB of free memory. It
   uses its own phone and adb server and removes them again
-- `npm run test:all iphone` needs macOS with Xcode. It starts the newest iPhone
-  in the simulator's list and uses Safari like a person does. Apple's
-  `safaridriver` can't be used: in a window that it controls Safari opened no
-  keyboard. Instead
-  [WebDriverAgent](https://github.com/appium/WebDriverAgent) touches the screen
-  (downloaded for each run, its checksum is in `helpers/iphone.js`; `WDA_APP`
-  uses your own build), and a script that `helpers/page-link.js` adds to the page
-  runs the checks in it
-- A new simulator keeps a small computer busy for minutes, so the tests wait
-  until that is over. When something doesn't start, or no keyboard opens,
-  `E2E_ARTIFACTS` also gets what the phone showed and logged
-  (`webdriveragent-*`, `safari-*`, `no-keyboard.*`)
-- `tests/browser/iphone-helper.test.js` checks how the iPhone is used without a
-  Mac, with Chrome in place of the phone
-- `E2E_ARTIFACTS=<folder>` keeps a screenshot of each test. For the iPhone also
-  which touches and clicks reached the page (`*.events.txt`)
+- `E2E_ARTIFACTS=<folder>` keeps a screenshot of each test
 - The letters in the terminal look broken or are missing in the emulator's
   screenshots. That is its software graphics driver (it changes with
   `hw.gpu.mode`), so these tests can't judge how text is drawn
 
 #### Check on a physical phone
 
-An emulator and a simulator run the real system and browser, but not the
-phone's own keyboard app, graphics chip or a real finger. Before a release that
-changes touch, keyboard or terminal drawing, do this on an Android phone with
-Chrome and on an iPhone with Safari:
+The emulator runs the real system and browser, but not the phone's own keyboard
+app, graphics chip or a real finger, and no test runs on an iPhone. Before a
+release that changes touch, keyboard or terminal drawing, do this on an Android
+phone with Chrome and on an iPhone with Safari:
 
 1. Open an SSH tab, run `seq 1 200` and tap the terminal: the keyboard opens and
    the text is sharp.
@@ -235,9 +220,6 @@ The integration and browser tests log in to the OpenSSH container in
 - `tests/helpers/isolated-app.js` - Isolated copy of the app for end-to-end tests
 - `tests/helpers/page-errors.js` - Fails a test on errors in its pages
 - `tests/helpers/android-phone.js`, `android-emulator.js` - Chrome on an Android emulator
-- `tests/helpers/iphone.js` - Safari in the iPhone simulator
-- `tests/helpers/page-link.js` - Runs code in a page of a browser that nothing drives
-- `tests/helpers/fake-iphone.js` - Chrome in place of the iPhone, to check `iphone.js` without a Mac
 - `tests/run-all.js` - Runs every suite (`npm run test:all`)
 - `tests/setup.js` - Jest setup configuration
 

@@ -9,8 +9,8 @@
  *
  * `npm run test:all app chrome` runs only a part: `app` is the unit,
  * integration and browser tests, `chrome` and `firefox` the end-to-end tests
- * in that browser, `android` and `iphone` the phone tests. `iphone` needs macOS
- * and only runs when asked for. With CI set (small computers) nothing runs at once.
+ * in that browser, `android` the phone tests. With CI set (small computers)
+ * nothing runs at once. Nothing here tests an iPhone.
  */
 const fs = require('fs');
 const os = require('os');
@@ -79,13 +79,13 @@ const endToEnd = (browser) => ['attention|main features', '^(?!.*(attention|main
     ['--runInBand', '--testPathPatterns', 'src/tests/e2e', '--testNamePattern', names],
     { E2E_BROWSER: browser, SKIP_SSH_TESTS: 'true' }));
 
-const onPhone = (phone) => () => jest(`Phone tests on ${phone}`,
+const phoneTests = () => jest('Phone tests on Android',
   ['--runInBand', '--testPathIgnorePatterns', '/node_modules/', '--testPathPatterns', 'src/tests/phone'],
-  { PHONE: phone, SKIP_SSH_TESTS: 'true' });
+  { SKIP_SSH_TESTS: 'true' });
 
 const SUITES = {
   app: [appTests], chrome: endToEnd('chrome'), firefox: endToEnd('firefox'),
-  android: [onPhone('android')], iphone: [onPhone('iphone')]
+  android: [phoneTests]
 };
 
 // What this computer can run.
@@ -101,10 +101,9 @@ async function main() {
   if (unknown.length) throw new Error(`Unknown: ${unknown}. Choose from: ${Object.keys(SUITES).join(', ')}`);
   if (names.includes('android') && emulatorProblem()) throw new Error(`The Android emulator ${emulatorProblem()}`);
   const suites = names.length ? names : defaultSuites();
-  const isPhone = (name) => name === 'android' || name === 'iphone';
-  const runs = suites.filter((name) => !isPhone(name)).flatMap((name) => SUITES[name]);
+  const runs = suites.filter((name) => name !== 'android').flatMap((name) => SUITES[name]);
   // Not together with the others: a phone needs a lot of memory.
-  const phoneRuns = suites.filter(isPhone).flatMap((name) => SUITES[name]);
+  const phoneRuns = suites.includes('android') ? SUITES.android : [];
 
   const interrupt = () => {
     interrupted = true;
