@@ -6,6 +6,9 @@
  * `<package>/.env/` wins over SSHIFT_DATA_DIR: in a developer's checkout the
  * tests would otherwise use their settings and bookmarks.
  *
+ * `restart()` is `sshift --restart`. `kill()` ends only the server, like a
+ * crash, and `start()` starts it again. `stop()` also ends the session keeper.
+ *
  * E2E_BROWSER=firefox uses Firefox instead of Chrome. With E2E_ARTIFACTS set
  * to a folder, every test leaves its last screenshot and the server log there.
  */
@@ -18,6 +21,7 @@ const { promisify } = require('util');
 const { spawn, execFile } = require('child_process');
 const puppeteer = require('puppeteer');
 const { startFakeSshServer } = require('./fake-ssh-server');
+const { keeperFile, readJson } = require('../../server/session-keeper/state');
 
 const ROOT = path.join(__dirname, '..', '..', '..');
 
@@ -45,6 +49,8 @@ function answers(url) {
     req.setTimeout(2000, () => req.destroy());
   });
 }
+
+const hasEnded = (child) => child.exitCode !== null || child.signalCode !== null;
 
 const BROWSER = process.env.E2E_BROWSER || 'chrome';
 
@@ -84,6 +90,7 @@ async function saveArtifacts(browser, log) {
   if (page) await page.screenshot({ path: `${file}.png` });
 }
 
+/** `config` can be a function that gets the SSH server. */
 async function startIsolatedApp({ config = {}, withBrowser = true } = {}) {
   const ssh = await startFakeSshServer();
   const home = fs.mkdtempSync(path.join(process.env.PUPPETEER_TMP_DIR || os.tmpdir(), 'sshift-e2e-'));
@@ -101,15 +108,32 @@ async function startIsolatedApp({ config = {}, withBrowser = true } = {}) {
   const port = await freePort();
   fs.writeFileSync(path.join(dataDir, '.env', 'config.json'), JSON.stringify({
     port, devPort: port, bind: '127.0.0.1', enableHttps: true, sticky: true,
-    plugins: [], bookmarks: [], folders: [], ...config
+    plugins: [], bookmarks: [], folders: [], ...(typeof config === 'function' ? config(ssh) : config)
   }));
   const env = { ...process.env, HOME: home, USERPROFILE: home, SSHIFT_DATA_DIR: dataDir, PORT: String(port), BIND: '127.0.0.1' };
   const cli = path.join(appDir, 'sshift');
 
   let log = '';
-  const child = spawn(process.execPath, [cli, '--dev', '--port', String(port)], { cwd: appDir, env });
-  child.stdout.on('data', (data) => { log += data; });
-  child.stderr.on('data', (data) => { log += data; });
+  let child = null;
+  const url = `https://localhost:${port}`;
+  const start = async (...args) => {
+    const before = child;
+    child = spawn(process.execPath, [cli, '--dev', '--port', String(port), ...args], { cwd: appDir, env });
+    child.stdout.on('data', (data) => { log += data; });
+    child.stderr.on('data', (data) => { log += data; });
+    const deadline = Date.now() + 30000;
+    while ((before && !hasEnded(before)) || !await answers(url)) {
+      if (hasEnded(child) || Date.now() > deadline) throw new Error(`sshift did not start:\n${log}`);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  };
+  const kill = async () => {
+    if (hasEnded(child)) return;
+    const ended = new Promise((resolve) => child.once('exit', resolve));
+    child.kill('SIGKILL');
+    await ended;
+  };
+  const keeperPid = () => (readJson(keeperFile(dataDir, port)) || {}).pid;
   let browser = null;
 
   const stop = async () => {
@@ -121,24 +145,26 @@ async function startIsolatedApp({ config = {}, withBrowser = true } = {}) {
       await promisify(execFile)(process.execPath, [cli, '--dev', '--stop'], { cwd: appDir, env });
     } finally {
       await ssh.stop();
-      // Windows keeps files of a process locked for a moment after its end.
-      fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      // Windows keeps files of a process locked for a moment after its end. The
+      // sync version doesn't try again when that is its working folder.
+      await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   };
 
-  const url = `https://localhost:${port}`;
   try {
-    const deadline = Date.now() + 30000;
-    while (!await answers(url)) {
-      if (child.exitCode !== null || Date.now() > deadline) throw new Error(`sshift did not start:\n${log}`);
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
+    await start();
     if (withBrowser) browser = await launchBrowser(downloads);
   } catch (err) {
     await stop();
     throw err;
   }
-  return { url, ssh, browser, home, downloads, stop, log: () => log };
+  return {
+    url, port, ssh, browser, home, dataDir, downloads, stop, kill, start, keeperPid,
+    restart: () => start('--restart'),
+    // `sshift --stop`, without the clean-up of stop()
+    stopApp: () => promisify(execFile)(process.execPath, [cli, '--dev', '--stop'], { cwd: appDir, env }),
+    log: () => log
+  };
 }
 
 module.exports = { startIsolatedApp, freePort, BROWSER };

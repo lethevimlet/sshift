@@ -69,22 +69,19 @@ docker run -d \
 
 The Docker image uses volumes for persistent data:
 
-- **`/app/config`**: Configuration files (bookmarks, settings)
-- **`/app/data`**: Data files (certificates, keys)
+- **`/data`**: Everything sshift keeps: settings and bookmarks (`/data/.env/config.json`), certificates, logins and open tabs
 
 ```bash
 # Use named volumes
 docker run -d \
   -p 8022:8022 \
-  -v sshift-config:/app/config \
-  -v sshift-data:/app/data \
+  -v sshift-data:/data \
   ghcr.io/lethevimlet/sshift:latest
 
 # Use host directories
 docker run -d \
   -p 8022:8022 \
-  -v /path/to/config:/app/config \
-  -v /path/to/data:/app/data \
+  -v /path/to/data:/data \
   ghcr.io/lethevimlet/sshift:latest
 ```
 
@@ -95,7 +92,7 @@ Mount a custom configuration file:
 ```bash
 docker run -d \
   -p 8022:8022 \
-  -v /path/to/config.json:/app/config.json:ro \
+  -v /path/to/config.json:/data/.env/config.json:ro \
   ghcr.io/lethevimlet/sshift:latest
 ```
 
@@ -133,8 +130,7 @@ services:
       - PORT=8022
       - BIND=0.0.0.0
     volumes:
-      - sshift-config:/app/config
-      - sshift-data:/app/data
+      - sshift-data:/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "node", "-e", "require('https').get('https://localhost:8022/', {rejectUnauthorized: false}, (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"]
@@ -149,7 +145,6 @@ services:
       - /tmp
 
 volumes:
-  sshift-config:
     driver: local
   sshift-data:
     driver: local
@@ -329,7 +324,7 @@ docker inspect --format='{{.State.Health.Status}}' sshift
 
 ```bash
 # Fix volume permissions
-docker exec -u root sshift chown -R sshift:sshift /app/config /app/data
+docker exec -u root sshift chown -R sshift:sshift /data
 ```
 
 ### Connection Refused
@@ -426,10 +421,13 @@ docker rm sshift
 docker run -d \
   --name sshift \
   -p 8022:8022 \
-  -v sshift-config:/app/config \
-  -v sshift-data:/app/data \
+  -v sshift-data:/data \
   ghcr.io/lethevimlet/sshift:latest
 ```
+
+Replacing the container closes its SSH sessions. The tabs come back and connect
+again if `/data` is on a volume (`-v sshift-data:/data`), see
+[Sessions During Updates and Restarts](installation.md#sessions-during-updates-and-restarts).
 
 ### Update with Docker Compose
 
@@ -446,12 +444,6 @@ docker-compose up -d
 ### Backup Volumes
 
 ```bash
-# Backup config
-docker run --rm \
-  -v sshift-config:/data \
-  -v $(pwd):/backup \
-  alpine tar czf /backup/sshift-config-backup.tar.gz -C /data .
-
 # Backup data
 docker run --rm \
   -v sshift-data:/data \
@@ -462,12 +454,6 @@ docker run --rm \
 ### Restore Volumes
 
 ```bash
-# Restore config
-docker run --rm \
-  -v sshift-config:/data \
-  -v $(pwd):/backup \
-  alpine sh -c "cd /data && tar xzf /backup/sshift-config-backup.tar.gz"
-
 # Restore data
 docker run --rm \
   -v sshift-data:/data \

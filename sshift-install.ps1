@@ -173,8 +173,8 @@ function Test-IsRunning {
     # Check PID file (direct start instances)
     if (Test-Path $PidFile) {
         try {
-            $pid = Get-Content $PidFile -ErrorAction SilentlyContinue
-            $process = Get-Process -Id $pid -ErrorAction SilentlyContinue
+            $serverPid = Get-Content $PidFile -ErrorAction SilentlyContinue
+            $process = Get-Process -Id $serverPid -ErrorAction SilentlyContinue
             if ($process) {
                 return $true
             }
@@ -190,7 +190,7 @@ function Test-IsRunning {
     foreach ($nodeProc in $nodeProcesses) {
         try {
             $cmdLine = (Get-CimInstance Win32_Process -Filter "ProcessId = $($nodeProc.Id)" -ErrorAction SilentlyContinue).CommandLine
-            if ($cmdLine -and $cmdLine -match "sshift") {
+            if ($cmdLine -and $cmdLine -match "sshift" -and $cmdLine -notmatch "session-keeper") {
                 return $true
             }
         } catch {
@@ -227,7 +227,8 @@ function Wait-ProcessTerminated {
     return $true
 }
 
-# Kill all node processes running sshift (handles orphaned processes)
+# Kill all node processes running sshift (handles orphaned processes), except the
+# session keeper: it holds the SSH sessions while sshift is updated
 function Stop-AllSshiftProcesses {
     $sshiftScript = $null
     $npmPrefix = npm config get prefix 2>$null
@@ -263,7 +264,7 @@ function Stop-AllSshiftProcesses {
     foreach ($nodeProc in $nodeProcesses) {
         try {
             $cmdLine = (Get-CimInstance Win32_Process -Filter "ProcessId = $($nodeProc.Id)" -ErrorAction SilentlyContinue).CommandLine
-            if ($cmdLine -and $cmdLine -match "sshift") {
+            if ($cmdLine -and $cmdLine -match "sshift" -and $cmdLine -notmatch "session-keeper") {
                 Write-Info "Stopping sshift node process (PID: $($nodeProc.Id))..."
                 Stop-Process -Id $nodeProc.Id -Force -ErrorAction SilentlyContinue
                 $killedAny = $true
@@ -278,6 +279,13 @@ function Stop-AllSshiftProcesses {
     }
     
     return $killedAny
+}
+
+# End the SSH sessions, which survive a stopped sshift for a while
+function Stop-Sessions {
+    if (Command-Exists "sshift") {
+        sshift --stop | Out-Null
+    }
 }
 
 # Stop running instance
@@ -298,24 +306,24 @@ function Stop-App {
     
     # Stop via PID file
     if (Test-IsRunning) {
-        $pid = Get-Content $PidFile
-        Write-Info "Stopping sshift (PID: $pid)..."
+        $serverPid = Get-Content $PidFile
+        Write-Info "Stopping sshift (PID: $serverPid)..."
         
         try {
             # Try graceful stop first
-            Stop-Process -Id $pid -ErrorAction SilentlyContinue
+            Stop-Process -Id $serverPid -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 3
             
             # Check if still running
-            $process = Get-Process -Id $pid -ErrorAction SilentlyContinue
+            $process = Get-Process -Id $serverPid -ErrorAction SilentlyContinue
             if ($process) {
                 Write-Warning "Process did not stop gracefully, force killing..."
-                Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue
+                Stop-Process -Id $serverPid -Force -ErrorAction SilentlyContinue
                 Start-Sleep -Seconds 2
             }
             
             # Wait for process to fully terminate and release file handles
-            $terminated = Wait-ProcessTerminated -ProcessId $pid -TimeoutSeconds 10
+            $terminated = Wait-ProcessTerminated -ProcessId $serverPid -TimeoutSeconds 10
             
             if (-not $terminated) {
                 Write-Warning "Attempting to kill any remaining sshift node processes..."
@@ -346,8 +354,8 @@ function Start-App {
     
     # Check if already running
     if (Test-IsRunning) {
-        $pid = Get-Content $PidFile
-        Write-Warning "sshift is already running (PID: $pid)"
+        $serverPid = Get-Content $PidFile
+        Write-Warning "sshift is already running (PID: $serverPid)"
         return
     }
     
@@ -871,6 +879,7 @@ function Uninstall-Sshift {
     # Remove autostart
     Write-Info "Removing autostart configuration..."
     Remove-Autostart
+    Stop-Sessions
     
     # Uninstall via npm
     Write-Info "Uninstalling sshift..."
@@ -969,8 +978,8 @@ function Main {
     # Handle status check
     if ($status) {
         if (Test-IsRunning) {
-            $pid = Get-Content $PidFile
-            Write-Success "sshift is running (PID: $pid)"
+            $serverPid = Get-Content $PidFile
+            Write-Success "sshift is running (PID: $serverPid)"
         } else {
             Write-Info "sshift is not running"
         }
@@ -983,6 +992,7 @@ function Main {
     # Handle stop
     if ($stop) {
         Stop-App
+        Stop-Sessions
         Write-Host ""
         Write-Host "Press any key to exit..."
         $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
@@ -1070,8 +1080,8 @@ function Main {
         if ($upToDate) {
             # No update needed
             if (Test-IsRunning) {
-                $pid = Get-Content $PidFile
-                Write-Info "sshift is already running (PID: $pid)"
+                $serverPid = Get-Content $PidFile
+                Write-Info "sshift is already running (PID: $serverPid)"
             }
         } else {
             # Update available

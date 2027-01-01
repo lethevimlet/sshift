@@ -3591,12 +3591,12 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
     
     // In sticky mode, the server is the single source of truth for tabs.
     // We WAIT for the open-tabs event from the server instead of
-    // restoring from localStorage. If the server is unreachable or
-    // reports 0 active tabs (e.g. after a server restart), we treat it
-    // as a fresh slate and DO NOT resurrect stale localStorage tabs —
-    // the SSH sessions those tabs represented are GONE on the server,
-    // so reopening them as fresh connections would silently spawn
-    // duplicate sessions and confuse every other connected client.
+    // restoring from localStorage. After a restart the server brings its
+    // tabs back by itself. If it is unreachable or reports 0 active tabs,
+    // we treat it as a fresh slate and DO NOT resurrect stale localStorage
+    // tabs — they were closed or ended, so reopening them as fresh
+    // connections would silently spawn duplicate sessions and confuse every
+    // other connected client.
     //
     // The 3s fallback below used to call restoreTabs() on timeout,
     // which auto-reconnected to all sessions in localStorage. That
@@ -3653,9 +3653,9 @@ sendChunkedInput(sessionId, data, chunkSize = 2048) {
           // into them.
           this.syncTabsFromServer(pendingData.tabs, isInitialSync, pendingData.activeTabsByPanel, pendingData.activeSessionId);
         } else {
-          // Server has no tabs (e.g. right after restart). Treat it as a
-          // fresh slate: clear stale localStorage and DO NOT resurrect
-          // those sessions — they're gone on the server.
+          // Server has no tabs. Treat it as a fresh slate: clear stale
+          // localStorage and DO NOT resurrect those sessions — they're gone
+          // on the server.
           try { this.clearTabs(); } catch (_) {}
         }
       } finally {
@@ -4688,16 +4688,14 @@ const wheelHandler = (e) => {
 
   async restoreTabs() {
     /**
-     * DEPRECATED — server restart now produces a fresh slate with
-     * 0 active sessions (no localStorage-based tab reconstruction).
+     * DEPRECATED — the server keeps the tabs, also across a restart
+     * (see src/server/services/reopen-tabs.js). There is no
+     * localStorage-based tab reconstruction.
      *
-     * The previous behavior auto-SSH-connected to every tab the user
-     * had open before the restart. Because the underlying SSH
-     * sessions are GONE on the server, this silently spawned brand-
-     * new SSH connections AND broadcast them to every other client
-     * as if they were the original sessions — confusing sticky
-     * state across devices. The user-visible contract is now: server
-     * restart = blank client.
+     * The previous behavior auto-SSH-connected to every tab that this
+     * browser remembered. That silently spawned brand-new SSH
+     * connections AND broadcast them to every other client as if they
+     * were the original sessions — confusing sticky state across devices.
      *
      * Former call sites now invoke clearTabs() to drop the stale
      * localStorage cache and start empty. This method remains as a
@@ -4739,10 +4737,16 @@ const wheelHandler = (e) => {
   // A page reload "fixed" it because the restore path emits ssh-join; this
   // makes a reconnect equivalent to that reload, without losing the tabs.
   rejoinActiveSessions() {
-    this.sessions.forEach((session, sessionId) => {
+    for (const sessionId of [...this.sessions.keys(), ...this.sftpSessions.keys()]) this.rejoinSession(sessionId);
+  }
+
+  rejoinSession(sessionId) {
+    const session = this.sessions.get(sessionId);
+    if (session) {
       // Sessions still mid-connect will complete via their own ssh-connect
-      // flow; only re-join sessions that were already live on the server.
-      if (!session.connected) return;
+      // flow; only re-join sessions that were already live on the server, and
+      // those that wait for a new connection since a restart.
+      if (!session.connected && !session.isRestoring && !session.lost) return;
       console.log('[SSHIFT] Rejoining SSH session after reconnect:', sessionId);
 
       // If we held control before the connection dropped, re-take it after
@@ -4776,16 +4780,33 @@ const wheelHandler = (e) => {
       }, 5000);
 
       this.socket.emit('ssh-join', { sessionId });
-    });
+      return;
+    }
 
     // SFTP sessions: re-register with the server-side session so viewer
     // counting and sticky/grace teardown timers see this client again.
-    this.sftpSessions.forEach((session, sessionId) => {
-      if (session.connecting) return;
-      console.log('[SSHIFT] Rejoining SFTP session after reconnect:', sessionId);
-      session.isRestoring = true;
-      this.socket.emit('sftp-join', { sessionId });
-    });
+    const sftpSession = this.sftpSessions.get(sessionId);
+    if (!sftpSession || (sftpSession.connecting && !sftpSession.lost)) return;
+    console.log('[SSHIFT] Rejoining SFTP session after reconnect:', sessionId);
+    sftpSession.isRestoring = true;
+    this.socket.emit('sftp-join', { sessionId });
+  }
+
+  // A tab that could not be connected again after a restart: it stays, and the
+  // next page load or reconnect tries again.
+  _keepLostTab(session, message) {
+    session.lost = true;
+    session.connected = false;
+    session.connecting = false;
+    session.syncing = false;
+    clearTimeout(session.syncTimeout);
+    if (session.terminal) session.terminal.writeln(`\x1b[33m⚠ sshift was restarted and this session could not be kept. ${message}\x1b[0m`);
+    this.showToast(`sshift was restarted. ${session.name}: ${message}`, 'warning');
+  }
+
+  // The same text for every tab, so that many at once show only one message.
+  _announceReconnectedTabs() {
+    this.showToast('sshift was restarted. Sessions that could not be kept have a new connection.', 'warning');
   }
 
   setupSocketListeners() {
@@ -4922,12 +4943,11 @@ const wheelHandler = (e) => {
             // created the panels — distribute the synced tabs into them.
             this.syncTabsFromServer(data.tabs, isInitialSync, data.activeTabsByPanel, data.activeSessionId);
           } else if (!this._initialSyncDone) {
-            // Server has no tabs and this is the first sync. This is the
-            // post-restart / fresh-install / single-client-with-no-sessions
-            // case. Per the user contract, a server restart = new slate:
-            // we do NOT auto-reconnect stale localStorage tabs (those SSH
-            // sessions are gone on the server, recreating them as new
-            // connections silently spawns duplicates and confuses other
+            // Server has no tabs and this is the first sync: a fresh
+            // install, or everything was closed. After a restart the server
+            // lists the tabs again, so what it doesn't list is over: we do
+            // NOT auto-reconnect stale localStorage tabs (recreating them as
+            // new connections silently spawns duplicates and confuses other
             // clients). Drop the stale cache and start fresh.
             try { this.clearTabs(); } catch (_) {}
           }
@@ -5064,6 +5084,7 @@ const wheelHandler = (e) => {
         session.connected = true;
         session.connecting = false;
         session.isRestoring = false;
+        session.lost = false;
         
         // If server doesn't have a terminal state, clear syncing flag
         // This happens when joining a fresh session or one without serialization
@@ -5124,7 +5145,17 @@ const wheelHandler = (e) => {
     this.socket.on('ssh-screen-sync', (data) => {
       console.log('[SSHIFT] Received screen sync for session:', data.sessionId, 'state size:', data.state?.length || 0, 'encoded:', data.encoded);
       const session = this.sessions.get(data.sessionId);
-      if (session && session.terminal) {
+      if (session && !session.terminal) {
+        // A tab in the background gets its terminal when it is first shown
+        // (see initTerminal), which then asks for the screen again.
+        clearTimeout(session.syncTimeout);
+        session.syncTimeout = null;
+        session.syncing = false;
+        session.missedSync = true;
+        this._drainSyncBuffer(session);
+        return;
+      }
+      if (session) {
         // Clear any pending sync timeout
         if (session.syncTimeout) {
           clearTimeout(session.syncTimeout);
@@ -5205,8 +5236,10 @@ const wheelHandler = (e) => {
         }
 
         // Write the serialized terminal state
-        // This includes all escape sequences to reconstruct the screen
-        session.terminal.write(state, () => {
+        // This includes all escape sequences to reconstruct the screen.
+        // It starts with another full reset: output that was still in
+        // xterm's write queue came after the one above and would show twice.
+        session.terminal.write('\x1bc' + state, () => {
           console.log('[SSHIFT] Terminal state synchronized, partial:', data.partial);
 
           // Clear syncing flag after sync is complete
@@ -5579,6 +5612,10 @@ const wheelHandler = (e) => {
       }, delayMs);
     };
 
+    // The server lost the connection of this tab, but the tab stays.
+    this.socket.on('session-lost', (data) => this.rejoinSession(data.sessionId));
+    this.socket.on('session-reconnected', () => this._announceReconnectedTabs());
+
     this.socket.on('ssh-data', (data) => {
       this.onSSHData(data);
     });
@@ -5615,7 +5652,7 @@ const wheelHandler = (e) => {
           const hasCredentials = session.connectionData.password || session.connectionData.privateKey;
           if (hasCredentials) {
             console.log('[SSHIFT] Session not found on server, reconnecting with new connection...');
-            this.showToast('Session expired, reconnecting...', 'warning');
+            this._announceReconnectedTabs();
             session.isRestoring = false;
             session.connecting = true;
             session.connected = false;
@@ -5623,7 +5660,7 @@ const wheelHandler = (e) => {
             // Clear the terminal and show reconnecting message
             if (session.terminal) {
               session.terminal.clear();
-              session.terminal.writeln('\x1b[33m⚠ Session expired, reconnecting...\x1b[0m');
+              session.terminal.writeln('\x1b[33m⚠ sshift was restarted and this session could not be kept. Connecting again...\x1b[0m');
               session.terminal.writeln('');
             }
             
@@ -5634,14 +5671,8 @@ const wheelHandler = (e) => {
           } else {
             // No credentials available - show a user-friendly message
             console.log('[SSHIFT] Session expired and no credentials available for reconnection');
-            this.showToast('Session expired. Please reconnect manually.', 'warning');
-            if (session.terminal) {
-              session.terminal.writeln('\x1b[33m⚠ Session expired. Please close this tab and reconnect.\x1b[0m');
-            }
             // Don't close the tab - let the user see the message
-            if (session.terminal) {
-              session.connecting = false;
-            }
+            this._keepLostTab(session, 'Close this tab and connect again.');
             return;
           }
         } else {
@@ -5649,6 +5680,11 @@ const wheelHandler = (e) => {
         }
       }
       
+      if (data.reconnectFailed && this.sessions.has(data.sessionId)) {
+        this._keepLostTab(this.sessions.get(data.sessionId), `Connecting again failed (${data.message}). Reload the page to try again.`);
+        return;
+      }
+
       // Show error toast for genuine errors (not auth failures from stripped credentials)
       const isStrippedAuthError = data.message && data.message.includes('authentication methods failed');
       if (isStrippedAuthError) {
@@ -5691,6 +5727,7 @@ const wheelHandler = (e) => {
       if (session) {
         session.connecting = false;
         session.isRestoring = false;
+        session.lost = false;
         // Navigate to the stored path or root to show the session is active
         const path = session.currentPath || '/';
         this.socket.emit('sftp-list', { sessionId: data.sessionId, path });
@@ -5759,7 +5796,7 @@ const wheelHandler = (e) => {
           const hasCredentials = session.connectionData.password || session.connectionData.privateKey;
           if (hasCredentials) {
             console.log('[SFTP] Session not found on server, reconnecting...');
-            this.showToast('SFTP session expired, reconnecting...', 'warning');
+            this._announceReconnectedTabs();
             session.isRestoring = false;
             session.connecting = true;
             this.socket.emit('sftp-connect', { ...session.connectionData, sessionId: data.sessionId });
@@ -5767,11 +5804,15 @@ const wheelHandler = (e) => {
           } else {
             // No credentials available - show a user-friendly message
             console.log('[SFTP] Session expired and no credentials available for reconnection');
-            this.showToast('SFTP session expired. Please reconnect manually.', 'warning');
-            session.connecting = false;
+            this._keepLostTab(session, 'Close this tab and connect again.');
             return;
           }
         }
+      }
+
+      if (data.reconnectFailed && this.sftpSessions.has(data.sessionId)) {
+        this._keepLostTab(this.sftpSessions.get(data.sessionId), `Connecting again failed (${data.message}). Reload the page to try again.`);
+        return;
       }
 
       // Suppress auth error toast for restoring sessions without credentials
@@ -9744,6 +9785,10 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
       });
 
       console.log('[SSHIFT] Terminal initialized for session:', sessionId);
+      if (session.missedSync) {
+        session.missedSync = false;
+        this.requestScreenSync(sessionId);
+      }
     } catch (error) {
       console.error('[SSHIFT] Failed to initialize terminal:', error);
       console.error('[SSHIFT] Error stack:', error.stack);
@@ -9771,6 +9816,7 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
       session.connecting = false;
       session.connected = true;
       session.isRestoring = false; // Clear restoring flag
+      session.lost = false;
       this._announceNewTab();
       
       // The client that creates the session is the controller
@@ -11527,7 +11573,7 @@ async syncTabsFromServer(...args) {
     // Merge credentials from localStorage into server tab data.
     // The server strips password/privateKey from open-tabs for security,
     // but we need them locally for auto-reconnection if ssh-join fails
-    // (e.g. server restarted while sessions were active).
+    // (the session did not survive a restart and no bookmark has its login).
     const localTabsData = this.loadTabs();
     const localTabs = Array.isArray(localTabsData) ? localTabsData : (localTabsData?.tabs || []);
     const localTabsBySessionId = new Map();

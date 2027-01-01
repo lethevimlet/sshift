@@ -32,7 +32,9 @@ const httpolyglot = require('httpolyglot');
 const { ensureConfig, loadConfig, getPort, getBindAddress, getEnableHttps, getHttpRedirect, getCertPath, getKeyPath, getDataDir, isPasswordSet, USER_INSTALL_DIR, migrateLegacyPackageConfig } = require('./utils/config');
 
 // Import services
-const { sshManager, sftpManager } = require('./services');
+const { sshManager, sftpManager, reopenTabs } = require('./services');
+const { SessionKeeperClient } = require('./session-keeper/client');
+const { tabsFile } = require('./session-keeper/state');
 
 // Import tab manager
 const tabManager = require('./utils/tab-manager');
@@ -141,6 +143,18 @@ let io;
 let sslCredentials = null;
 let actuallyHttps = false;
 
+// SSH connections live in the session keeper, so that they survive a restart.
+async function restoreSessions(io, port) {
+  const dataDir = getDataDir();
+  const keeper = new SessionKeeperClient({ dataDir, port, dev: process.env.NODE_ENV === 'development' });
+  process.on('exit', () => tabManager.flushTabs());
+  try {
+    await reopenTabs.restore(io, keeper, tabsFile(dataDir, port));
+  } catch (err) {
+    console.error('[KEEPER] Could not restore the sessions:', err);
+  }
+}
+
 // Async initialization function
 async function initializeServer() {
   // Rescue legacy package-directory configs BEFORE anything else: they
@@ -205,6 +219,12 @@ async function initializeServer() {
     if (isValidAuthToken(token)) return next();
     next(new Error('Authentication required'));
   });
+
+  // Browsers wait until the sessions from before a restart are back. Otherwise
+  // they would be told that there are none.
+  let sessionsRestored;
+  const sessionsReady = new Promise((resolve) => { sessionsRestored = resolve; });
+  io.use((socket, next) => { sessionsReady.then(() => next()); });
 
   // Set the socket.io instance for services that need it
   sshManager.setIO(io);
@@ -442,6 +462,8 @@ async function initializeServer() {
     serverListening = true;
     const address = BIND === '0.0.0.0' || BIND === '::' ? 'localhost' : BIND;
     const protocol = actuallyHttps ? 'https' : 'http';
+    // Not before the port is ours: a second server must not take the sessions.
+    restoreSessions(io, PORT).then(sessionsRestored);
     console.log(`Web SSH/SFTP Client running at ${protocol}://${address}:${PORT}`);
     // OSC 8 hyperlink: ESC ] 8 ; ; URL BEL text ESC ] 8 ; ; BEL
     const ESC = '\x1b';

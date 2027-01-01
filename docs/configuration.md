@@ -101,7 +101,7 @@ If no config file exists at any path, `ensureConfig()` creates one at `<PACKAGE_
 - **`httpRedirect`** (boolean): When HTTPS is enabled, redirect plain HTTP requests on the same port to HTTPS (default: `true`)
 - **`certPath`** (string|null): Absolute path to a custom TLS certificate file (PEM format). Both `certPath` and `keyPath` must be set together (default: `null`)
 - **`keyPath`** (string|null): Absolute path to a custom TLS private key file (PEM format). Both `certPath` and `keyPath` must be set together (default: `null`)
-- **`sticky`** (boolean): Enable sticky sessions (default: `true`)
+- **`sticky`** (boolean): Enable sticky sessions (default: `true`). Sticky tabs also come back after the computer restarts, see [Sessions During Updates and Restarts](installation.md#sessions-during-updates-and-restarts)
 - **`allowedOrigins`** (string[]): Extra browser origins allowed to open the WebSocket and make state-changing API calls, e.g. `["https://sshift.example.com"]` (default: `[]`). Requests from a page on another site are rejected (cross-site protection); the origin matching the request's `Host` / `X-Forwarded-Host` is always allowed. Only needed behind a reverse proxy that rewrites the `Host` header.
 
 ### SSH Settings
@@ -118,6 +118,13 @@ If no config file exists at any path, `ensureConfig()` creates one at `<PACKAGE_
 Password protection can also be enabled/disabled through the Settings UI in the application. When enabling, you will be prompted to set a password; when disabling, you must provide the current password.
 
 Each browser that logs in is remembered: the login survives server restarts and updates, and only ends when you click **Logout** in Settings or the password is changed or removed. Remembered logins are stored as hashes in `~/.local/share/sshift/auth-tokens.json`; delete that file to log out every browser.
+
+### Files for Open Sessions
+
+sshift writes two files per port to its data folder (`~/.local/share/sshift/` or `$SSHIFT_DATA_DIR`), readable only by its user:
+
+- `open-tabs-<port>.json`: the open tabs with their host, port and username, never a password or key
+- `session-keeper-<port>.json`: how sshift reaches its [session keeper](installation.md#sessions-during-updates-and-restarts). Don't share it: it gives access to the open sessions
 
 ### HTTPS Configuration
 

@@ -44,7 +44,8 @@ suite against it (the end-to-end tests in Chrome and in Firefox) and stops it
 again, also when a test fails. It never touches an installed sshift or your
 settings. `npm run test:all app chrome` runs only a part of it: `app` (unit,
 integration and browser tests), `chrome` or `firefox` (end-to-end tests),
-`android` (see [Phone tests](#phone-tests-testsphone)).
+`android` (see [Phone tests](#phone-tests-testsphone)), `service` (see
+[Service tests](#service-tests-testsservice)).
 
 ### Important: Test Requirements
 
@@ -152,15 +153,25 @@ npm run test:browser
 | Linux, Chrome and Firefox | `npm run test:all` and GitHub Actions |
 | macOS and Windows, Chrome | GitHub Actions: `npm run test:all app chrome` |
 | Android, Chrome | `npm run test:all` on Linux with KVM: an Android emulator |
+| Linux with systemd | `npm run test:all` on Linux with Docker: a container |
+| Restarts through launchd and the Windows Task Scheduler | Not tested automatically |
 | iPhone, Safari | Not tested automatically, only [by hand](#check-on-a-physical-phone) |
 | Physical Android phones | [By hand](#check-on-a-physical-phone) |
 
 Firefox skips the phone tests (Puppeteer can't emulate one in it) and the
 WebGL tests (headless Firefox has no WebGL without a graphics driver).
 
+### Service Tests (`tests/service/`)
+
+- Install this copy of sshift in a container with systemd (`docker/test-systemd`)
+  and check that SSH sessions survive a restart of the service, as root and as
+  another user
+- `npm run test:all service` needs Docker. Without it, the suite is reported as
+  not tested
+
 ### Phone Tests (`tests/phone/`)
 
-- Links and text selection in the phone's own browser, with real touches and the
+- Links, text selection and scrollbars in the phone's own browser, with real touches and the
   real on-screen keyboard. The emulated phone in the end-to-end tests has
   neither: it missed that Chrome on Android closes the keyboard on a long press
 - `npm run test:all android` downloads the Android emulator once (2 GB, to
@@ -179,7 +190,7 @@ release that changes touch, keyboard or terminal drawing, do this on an Android
 phone with Chrome and on an iPhone with Safari:
 
 1. Open an SSH tab, run `seq 1 200` and tap the terminal: the keyboard opens and
-   the text is sharp.
+   the text is sharp. Scroll: the only scrollbar is the one on the right.
 2. Long-press a number: it is selected, the keyboard stays open and the text
    doesn't move.
 3. Drag a handle over more lines and tap **Copy**: again nothing moves. Paste it
@@ -218,6 +229,7 @@ The integration and browser tests log in to the OpenSSH container in
 
 - `tests/helpers/test-utils.js` - Test utilities and helpers
 - `tests/helpers/isolated-app.js` - Isolated copy of the app for end-to-end tests
+- `tests/helpers/systemd-container.js` - Container with systemd for the service tests
 - `tests/helpers/page-errors.js` - Fails a test on errors in its pages
 - `tests/helpers/android-phone.js`, `android-emulator.js` - Chrome on an Android emulator
 - `tests/run-all.js` - Runs every suite (`npm run test:all`)

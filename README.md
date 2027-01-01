@@ -26,7 +26,7 @@ A modern, responsive web-based SSH and SFTP terminal client built with Node.js, 
 
 - 🔐 **SSH Terminal** - Full xterm.js emulation with TUI support (vim, nano, htop, tmux)
 - 📁 **SFTP Browser** - File manager interface with upload/download
-- 🔗 **Persistent Sessions** - Background SSH sessions stay alive even while browsing
+- 🔗 **Persistent Sessions** - Background SSH sessions stay alive even while browsing, and [when sshift updates or restarts](docs/installation.md#sessions-during-updates-and-restarts)
 - 🔗 **Clickable Links** - Click or tap a web address in the terminal to open it in a new tab
 - 🤖 **AI Attention Alerts** - Tab flash notifications when AI tools (OpenCode, Claude) need your input
 - 🗂️ **Tabbed Interface** - Multiple concurrent sessions
@@ -146,8 +146,8 @@ sshift --help               Show help message
 | `--port <port>` | `-p` | Server port (default: 8022, dev: 3000) |
 | `--bind <addr>` | `-b` | Bind address (default: 0.0.0.0) |
 | `--dev` | `-d` | Development mode — uses `devPort` from config (default 3000) and a separate PID file so dev and production instances can run side-by-side |
-| `--stop` | `-s` | Stop running instance |
-| `--restart` | `-r` | Restart running instance |
+| `--stop` | `-s` | Stop running instance and close its SSH sessions |
+| `--restart` | `-r` | Restart running instance; its SSH sessions stay open |
 | `--status` | | Check running status |
 | `--help` | `-h` | Show help message |
 

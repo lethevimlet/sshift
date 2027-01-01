@@ -149,7 +149,7 @@ class SFTPManager {
         if (owns()) {
           this.sessions.delete(sessionId);
           removeTab(sessionId);
-        } else if (!this.sessions.has(sessionId)) {
+        } else if (!this.sessions.has(sessionId) && !options.reopening) {
           removeTab(sessionId);
         }
         reject(err);
@@ -160,7 +160,7 @@ class SFTPManager {
         if (!owns()) {
           // Replaced by a newer connection with the same id, or never
           // established: leave the live session and its tab alone.
-          if (!established && !this.sessions.has(sessionId)) removeTab(sessionId);
+          if (!established && !this.sessions.has(sessionId) && !options.reopening) removeTab(sessionId);
           reject(new Error('Connection closed'));
           return;
         }

@@ -14,6 +14,7 @@ src/tests/
 │   ├── isolated-app.js       # Isolated copy of the app for end-to-end tests
 │   ├── fake-ssh-server.js    # SSH + SFTP server (fake-sftp.js) without Docker
 │   ├── android-phone.js      # Chrome on an Android emulator (android-emulator.js)
+│   ├── systemd-container.js  # Container with systemd for the service tests
 │   └── page-errors.js        # Fails a test on errors in its pages
 ├── unit/                     # Pure-logic tests (no server, no SSH)
 │   ├── alternate-buffer.test.js     # xterm.js headless buffer / serialization

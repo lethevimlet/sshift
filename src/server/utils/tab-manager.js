@@ -3,6 +3,8 @@
  * Tracks open tabs across all clients
  */
 
+const { readJson, writeJson } = require('../session-keeper/state');
+
 // Track open tabs across all clients
 // Map: sessionId -> { name, type, connectionData, activeSockets: Set }
 const openTabs = new Map();
@@ -22,6 +24,78 @@ let currentLayout = 'single';
 // Theme and accent for cross-device sync
 let currentTheme = 'dark';
 let currentAccent = 'fuchsia';
+
+// The list of tabs on disk, so that they come back after a restart.
+let store = null; // { file, owner, timer }
+const SAVE_DELAY_MS = 200;
+
+/**
+ * Save the tabs to a file from now on, shortly after every change.
+ * @param {string} file - Where to save them
+ * @param {Object} owner - Saved with them: which server they belong to
+ */
+function saveTabsTo(file, owner) {
+  store = { file, owner, timer: null };
+  tabsChanged();
+}
+
+function tabsChanged() {
+  if (!store || store.timer) return;
+  store.timer = setTimeout(saveTabsNow, SAVE_DELAY_MS);
+  store.timer.unref();
+}
+
+/** Write a change that is still waiting. Call it before the process ends. */
+function flushTabs() {
+  if (store && store.timer) saveTabsNow();
+}
+
+function saveTabsNow() {
+  clearTimeout(store.timer);
+  store.timer = null;
+  const active = new Set(activeTabsByPanel.values());
+  const tabs = [];
+  for (const sessionId of tabOrder) {
+    const tab = openTabs.get(sessionId);
+    if (!tab || !tab.sticky) continue;
+    // Field by field: connectionData can hold a password.
+    const { host, port, username } = tab.connectionData || {};
+    tabs.push({
+      sessionId, name: tab.name, type: tab.type, host, port, username,
+      panelId: tab.panelId, active: active.has(sessionId)
+    });
+  }
+  try {
+    writeJson(store.file, { ...store.owner, tabs, activeSessionId });
+  } catch (err) {
+    console.error('[TAB] Could not save the open tabs:', err.message);
+  }
+}
+
+/**
+ * Load the tabs of an earlier server. They are `lost` until their session is
+ * picked up or connected again.
+ * @param {string} file - File written by saveTabsTo
+ * @param {Set<string>} ended - Sessions that are over: their tabs don't return
+ */
+function loadTabs(file, ended) {
+  const saved = readJson(file);
+  if (!saved || !Array.isArray(saved.tabs)) return;
+  for (const tab of saved.tabs) {
+    if (!tab || !tab.sessionId || ended.has(tab.sessionId)) continue;
+    addTab(tab.sessionId, {
+      name: tab.name,
+      type: tab.type,
+      connectionData: { name: tab.name, host: tab.host, port: tab.port, username: tab.username },
+      activeSockets: new Set(),
+      sticky: true,
+      panelId: tab.panelId,
+      lost: true
+    });
+    if (tab.active) setActiveTab(tab.panelId || 'panel-0', tab.sessionId);
+  }
+  setActiveSession(saved.activeSessionId);
+}
 
 /**
  * Get all open tabs
@@ -64,6 +138,7 @@ function setTabOrder(order) {
     }
   }
   tabOrder = next;
+  tabsChanged();
 }
 
 /**
@@ -103,6 +178,7 @@ function addTab(sessionId, tabData) {
   if (!tabOrder.includes(sessionId)) {
     tabOrder.push(sessionId);
   }
+  tabsChanged();
 }
 
 /**
@@ -121,8 +197,8 @@ function getTab(sessionId) {
 // Sessions that ended while this process was running (closed tab, remote
 // exit, dropped connection). A client that reconnects after a sleep and
 // asks to join one of these must drop the tab, not recreate the SSH
-// connection from its stored credentials (that is only right after a
-// server restart, when the id is simply unknown).
+// connection from its stored credentials (that is only right when the id is
+// unknown, or its session got lost with the session keeper).
 const recentlyClosed = new Map(); // sessionId -> time
 const RECENTLY_CLOSED_MAX = 1000;
 
@@ -130,14 +206,20 @@ function wasRecentlyClosed(sessionId) {
   return recentlyClosed.has(sessionId);
 }
 
-function removeTab(sessionId) {
-  if (openTabs.has(sessionId)) {
-    recentlyClosed.delete(sessionId);
-    recentlyClosed.set(sessionId, Date.now());
-    while (recentlyClosed.size > RECENTLY_CLOSED_MAX) {
-      recentlyClosed.delete(recentlyClosed.keys().next().value);
-    }
+/**
+ * Remember that a session is over
+ * @param {string} sessionId - Session ID
+ */
+function markClosed(sessionId) {
+  recentlyClosed.delete(sessionId);
+  recentlyClosed.set(sessionId, Date.now());
+  while (recentlyClosed.size > RECENTLY_CLOSED_MAX) {
+    recentlyClosed.delete(recentlyClosed.keys().next().value);
   }
+}
+
+function removeTab(sessionId) {
+  if (openTabs.has(sessionId)) markClosed(sessionId);
   openTabs.delete(sessionId);
   tabOrder = tabOrder.filter(id => id !== sessionId);
   // Clean up active tab references
@@ -147,6 +229,7 @@ function removeTab(sessionId) {
     }
   }
   if (activeSessionId === sessionId) activeSessionId = null;
+  tabsChanged();
 }
 
 /**
@@ -236,6 +319,7 @@ function updateTabName(sessionId, name) {
   const tab = openTabs.get(sessionId);
   if (tab) {
     tab.name = name;
+    tabsChanged();
   }
 }
 
@@ -248,6 +332,7 @@ function updateTabPanel(sessionId, panelId) {
   const tab = openTabs.get(sessionId);
   if (tab) {
     tab.panelId = panelId;
+    tabsChanged();
   }
 }
 
@@ -259,6 +344,7 @@ function updateTabPanel(sessionId, panelId) {
 function setActiveTab(panelId, sessionId) {
   if (sessionId && openTabs.has(sessionId)) {
     activeTabsByPanel.set(panelId, sessionId);
+    tabsChanged();
   }
 }
 
@@ -283,6 +369,7 @@ function getActiveTabsByPanel() {
 // tab can report focus before its ssh-connect completes on the server.
 function setActiveSession(sessionId) {
   activeSessionId = sessionId || null;
+  tabsChanged();
 }
 
 function getActiveSession() {
@@ -330,6 +417,10 @@ function forEachTab(callback) {
 }
 
 module.exports = {
+  saveTabsTo,
+  loadTabs,
+  flushTabs,
+  markClosed,
   getOpenTabs,
   getTabOrder,
   setTabOrder,

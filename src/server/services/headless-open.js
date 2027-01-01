@@ -30,9 +30,17 @@ class HeadlessOpenError extends Error {
 
 // A Socket.IO-shaped object that receives nothing: the session's output goes to
 // the `session-<id>` room (browsers that join later) and to the headless terminal.
-function standInSocket() {
+function standInSocket(io) {
   const noop = () => {};
-  return { id: `headless-${crypto.randomUUID()}`, emit: noop, join: noop, leave: noop, to: () => ({ emit: noop }) };
+  return { id: `headless-${crypto.randomUUID()}`, emit: noop, join: noop, leave: noop, to: () => ({ emit: noop }), nsp: io };
+}
+
+// Nobody is attached: no controller, so the first browser that joins gets control.
+function detachStandIn(sessionId, socket) {
+  const session = sshManager.sessions.get(sessionId);
+  if (!session) return;
+  session.sockets.delete(socket.id);
+  if (session.controllerSocket === socket.id) session.controllerSocket = null;
 }
 
 async function openBookmarkHeadless(io, bookmarkId, { cols = HEADLESS_COLS, rows = HEADLESS_ROWS } = {}) {
@@ -67,12 +75,7 @@ async function openBookmarkHeadless(io, bookmarkId, { cols = HEADLESS_COLS, rows
     throw new HeadlessOpenError(502, `Could not connect ${name}: ${err.message}`);
   }
 
-  // Nobody is attached: no controller, so the first browser that joins gets control.
-  const session = sshManager.sessions.get(sessionId);
-  if (session) {
-    session.sockets.delete(socket.id);
-    if (session.controllerSocket === socket.id) session.controllerSocket = null;
-  }
+  detachStandIn(sessionId, socket);
   tabManager.addTab(sessionId, {
     name,
     type: 'ssh',
@@ -88,4 +91,4 @@ async function openBookmarkHeadless(io, bookmarkId, { cols = HEADLESS_COLS, rows
   return { sessionId, name };
 }
 
-module.exports = { openBookmarkHeadless, HeadlessOpenError, HEADLESS_COLS, HEADLESS_ROWS };
+module.exports = { openBookmarkHeadless, standInSocket, detachStandIn, HeadlessOpenError, HEADLESS_COLS, HEADLESS_ROWS };

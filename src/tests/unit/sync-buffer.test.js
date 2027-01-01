@@ -179,12 +179,12 @@ describe('Screen-sync live-data buffering (stale black-line regression)', () => 
     expect(session.syncing).toBe(true);
     expect(session.writeChunks).toEqual([]);
     expect(raf.pendingCount()).toBe(0);
-    expect(written).toEqual(['SERIALIZED-STATE']);
+    expect(written).toEqual(['\x1bcSERIALIZED-STATE']); // reset, in order with earlier writes
 
     // Live data arrives while the state write is still in flight.
     client.onSSHData({ sessionId: 'ssh-test', data: 'live-continuation' });
     expect(session.syncBuffer).toEqual(['live-continuation']);
-    expect(written).toEqual(['SERIALIZED-STATE']); // not interleaved yet
+    expect(written).toEqual(['\x1bcSERIALIZED-STATE']); // not interleaved yet
 
     // The state write completes — the live continuation is replayed
     // right after the serialized state, in stream order.
@@ -196,7 +196,7 @@ describe('Screen-sync live-data buffering (stale black-line regression)', () => 
 
     // Pump the frame: the live data is appended AFTER the state.
     raf.pump();
-    expect(written).toEqual(['SERIALIZED-STATE', 'live-continuation']);
+    expect(written).toEqual(['\x1bcSERIALIZED-STATE', 'live-continuation']);
   });
 
   test('_flushWriteChunks defers while syncing (no interleaving into the fresh state)', () => {

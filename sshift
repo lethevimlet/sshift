@@ -95,8 +95,8 @@ Usage:
   ./sshift --port 8080          Start server on custom port
   ./sshift --bind 127.0.0.1     Bind to specific address
   ./sshift --dev                Start in development mode (port 3000)
-  ./sshift --stop               Stop running instance
-  ./sshift --restart            Restart running instance
+  ./sshift --stop               Stop running instance and close its SSH sessions
+  ./sshift --restart            Restart running instance, SSH sessions stay open
   ./sshift --status             Check if sshift is running
   ./sshift --dev --status       Check if dev instance is running
   ./sshift --dev --stop         Stop dev instance
@@ -249,37 +249,6 @@ function stopInstance(label) {
   }
 }
 
-// Handle --status
-if (options.status) {
-  const status = isRunning();
-  const label = options.dev ? 'sshift (dev)' : 'sshift';
-  if (status.running) {
-    console.log(`${label} is running (PID: ${status.pid})`);
-    process.exit(0);
-  } else {
-    console.log(`${label} is not running`);
-    process.exit(1);
-  }
-}
-
-// Handle --stop
-if (options.stop) {
-  const label = options.dev ? 'sshift (dev)' : 'sshift';
-  const success = stopInstance(label);
-  process.exit(success ? 0 : 1);
-}
-
-// Handle --restart
-if (options.restart) {
-  const label = options.dev ? 'sshift (dev)' : 'sshift';
-  console.log(`Restarting ${label}...`);
-  stopInstance(label);
-  // Continue to start below
-}
-
-// For start operations, change to script directory
-process.chdir(scriptDir);
-
 // Load environment variables from .env files
 // Priority: .env/.env.local > .env.local > .env/.env > .env
 const envPaths = [
@@ -300,6 +269,45 @@ try {
 } catch (e) {
   // dotenv not available, environment variables will be loaded by server.js
 }
+
+// Handle --status
+if (options.status) {
+  const status = isRunning();
+  const label = options.dev ? 'sshift (dev)' : 'sshift';
+  if (status.running) {
+    console.log(`${label} is running (PID: ${status.pid})`);
+    process.exit(0);
+  } else {
+    console.log(`${label} is not running`);
+    process.exit(1);
+  }
+}
+
+// Handle --stop
+if (options.stop) {
+  const label = options.dev ? 'sshift (dev)' : 'sshift';
+  const { running, pid } = isRunning();
+  const success = stopInstance(label);
+  // The SSH sessions live in a process of their own, also without a server.
+  const { stopKeepers } = require('./src/server/session-keeper/client');
+  const { getDataDir } = require('./src/server/utils/config');
+  stopKeepers({ dataDir: getDataDir(), dev: options.dev, serverPid: running ? pid : null }).then((stopped) => {
+    if (stopped) console.log('SSH sessions closed');
+    process.exit(success ? 0 : 1);
+  });
+  return;
+}
+
+// Handle --restart
+if (options.restart) {
+  const label = options.dev ? 'sshift (dev)' : 'sshift';
+  console.log(`Restarting ${label}...`);
+  stopInstance(label);
+  // Continue to start below
+}
+
+// For start operations, change to script directory
+process.chdir(scriptDir);
 
 // Set environment variables from CLI options
 if (options.port !== null) {
