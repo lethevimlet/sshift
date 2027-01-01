@@ -5145,7 +5145,17 @@ const wheelHandler = (e) => {
     this.socket.on('ssh-screen-sync', (data) => {
       console.log('[SSHIFT] Received screen sync for session:', data.sessionId, 'state size:', data.state?.length || 0, 'encoded:', data.encoded);
       const session = this.sessions.get(data.sessionId);
-      if (session && session.terminal) {
+      if (session && !session.terminal) {
+        // A tab in the background gets its terminal when it is first shown
+        // (see initTerminal), which then asks for the screen again.
+        clearTimeout(session.syncTimeout);
+        session.syncTimeout = null;
+        session.syncing = false;
+        session.missedSync = true;
+        this._drainSyncBuffer(session);
+        return;
+      }
+      if (session) {
         // Clear any pending sync timeout
         if (session.syncTimeout) {
           clearTimeout(session.syncTimeout);
@@ -5226,8 +5236,10 @@ const wheelHandler = (e) => {
         }
 
         // Write the serialized terminal state
-        // This includes all escape sequences to reconstruct the screen
-        session.terminal.write(state, () => {
+        // This includes all escape sequences to reconstruct the screen.
+        // It starts with another full reset: output that was still in
+        // xterm's write queue came after the one above and would show twice.
+        session.terminal.write('\x1bc' + state, () => {
           console.log('[SSHIFT] Terminal state synchronized, partial:', data.partial);
 
           // Clear syncing flag after sync is complete
@@ -9773,6 +9785,10 @@ if (keepaliveCountMaxInput && this.sshKeepaliveCountMax) {
       });
 
       console.log('[SSHIFT] Terminal initialized for session:', sessionId);
+      if (session.missedSync) {
+        session.missedSync = false;
+        this.requestScreenSync(sessionId);
+      }
     } catch (error) {
       console.error('[SSHIFT] Failed to initialize terminal:', error);
       console.error('[SSHIFT] Error stack:', error.stack);

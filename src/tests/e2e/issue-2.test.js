@@ -159,6 +159,7 @@ describe('issue 2', () => {
     await openBookmark(page, 'files');
     await page.waitForSelector('.sftp-file-name');
     const other = await openPage(await app.browser.createBrowserContext());
+    await other.click('.tab'); // a hidden terminal may not exist yet
     await shows(other, 'alice', 'alice$');
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(app.ssh.logins).toEqual(['alice', 'files']);
@@ -172,11 +173,14 @@ describe('issue 2', () => {
     for (const browserPage of [page, other]) {
       await browserPage.bringToFront(); // Firefox draws nothing in the background
       await ready(browserPage);
+      await browserPage.click('.tab');
       await shows(browserPage, 'alice', NOTICE);
       await shows(browserPage, 'alice', 'alice$');
-      await until(() => browserPage.evaluate(() => /could not be kept/.test(sessionStorage.toasts)), 'a message about the new connections');
       await until(async () => String(await tabNames(browserPage)) === 'alice,files', 'both tabs are there');
     }
+    // Not in a browser that comes back when the tabs are already connected.
+    const toasts = () => Promise.all([page, other].map((browserPage) => browserPage.evaluate(() => sessionStorage.toasts)));
+    await until(async () => /could not be kept/.test(await toasts()), 'a message about the new connections');
     const inControl = await page.evaluate(() => [...window.app.sessions.values()][0].isController) ? page : other;
     await inControl.bringToFront();
     await typeIn(inControl, 'alice');
@@ -187,6 +191,40 @@ describe('issue 2', () => {
     });
     await page.waitForFunction(() => [...document.querySelectorAll('.sftp-file-name')].some((item) => item.textContent === 'hello.txt'));
     expect([...app.ssh.logins].sort()).toEqual(['alice', 'alice', 'files', 'files']);
+  }, 90000);
+
+  test('on a slow device a tab in the background has its screen and output when it is opened', async () => {
+    const page = await openPage();
+    await openTwoTabs(page);
+    await page.evaluateOnNewDocument(() => { // the other tab is in front before this one is drawn
+      const nextFrame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (callback) => setTimeout(() => nextFrame(callback), 300);
+      window.cancelAnimationFrame = clearTimeout;
+    });
+    await page.reload();
+    await ready(page);
+    const background = () => page.evaluate(() => {
+      const { connected, terminal } = [...window.app.sessions.values()].find((session) => session.connectionData.username === 'alice');
+      return { connected, drawn: !!terminal };
+    });
+    await until(async () => (await background()).connected, 'the tab in the background has joined');
+    expect((await background()).drawn).toBe(false);
+    app.ssh.print('alice', 'printed in the background\r\n');
+    await page.click('.tab');
+    await shows(page, 'alice', 'before the restart ñ');
+    await shows(page, 'alice', 'printed in the background');
+    expect((await screen(page, 'alice')).split('printed in the background')).toHaveLength(2); // once
+
+    // Output that the terminal has not handled yet when its screen arrives.
+    await page.evaluate(() => {
+      const session = window.app.sessions.get(window.app.activeSessionId);
+      session.terminal.write('already on the screen\r\n');
+      const [onScreenSync] = window.app.socket.listeners('ssh-screen-sync');
+      onScreenSync({ sessionId: session.id, state: 'already on the screen\r\nsynced' });
+    });
+    await shows(page, 'alice', 'synced');
+    expect((await screen(page, 'alice')).split('already on the screen')).toHaveLength(2); // once
+    await typeIn(page, 'alice');
   }, 90000);
 
   test('a session that ends during the restart does not come back', async () => {
