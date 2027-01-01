@@ -147,7 +147,7 @@ async function main() {
   } finally {
     endKeepers(folder);
     if (interrupted && suites.includes('service')) removeSystemdContainer();
-    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+    await fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 

@@ -33,7 +33,8 @@ afterEach(async () => {
   jest.useRealTimers();
   await stopKeepers({ dataDir: dir, dev: true, serverPid: process.pid });
   await ssh.stop();
-  fs.rmSync(dir, { recursive: true, force: true });
+  // Not the sync version: it doesn't try again while Windows still locks the folder.
+  await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
 const newClient = (options) => new SessionKeeperClient({ dataDir: dir, port: PORT, dev: true, ...options });
@@ -180,6 +181,21 @@ describe('a real keeper process', () => {
     const client = newClient({ spawnProcess: (command, args, options) => spawn(command, ['-r', preload, ...args], options) });
     const shell = await openShell(client, 'alice');
     await until(() => shell.text().includes('alice$'));
+  });
+
+  // Windows locks the data folder as long as the keeper runs.
+  test('`--stop` also waits for a keeper that is ending by itself', async () => {
+    const client = newClient();
+    const { stream } = await openShell(client, 'alice');
+    const { pid } = readJson(keeperFile(dir, PORT));
+    const closed = new Promise((resolve) => stream.on('close', resolve));
+    ssh.end('alice');
+    await closed;
+    leave(client);
+    await until(() => !readJson(keeperFile(dir, PORT)).address);
+    await stopKeepers({ dataDir: dir, dev: true, serverPid: process.pid });
+    expect(isAlive(pid)).toBe(false);
+    expect(fs.readdirSync(dir)).toEqual([]);
   });
 
   test('`--stop` leaves the keeper of another running server alone', async () => {

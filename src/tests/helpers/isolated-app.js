@@ -145,8 +145,9 @@ async function startIsolatedApp({ config = {}, withBrowser = true } = {}) {
       await promisify(execFile)(process.execPath, [cli, '--dev', '--stop'], { cwd: appDir, env });
     } finally {
       await ssh.stop();
-      // Windows keeps files of a process locked for a moment after its end.
-      fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      // Windows keeps files of a process locked for a moment after its end. The
+      // sync version doesn't try again when that is its working folder.
+      await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   };
 

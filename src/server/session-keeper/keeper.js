@@ -338,8 +338,8 @@ async function main([stateFile, port, startId, dev]) {
     },
     onExit(ended) {
       // The next server must know which sessions are over. It has to connect
-      // the others again.
-      if (isMine()) writeJson(stateFile, { dev: state.dev, ended });
+      // the others again. `sshift --stop` waits for the end of this process.
+      if (isMine()) writeJson(stateFile, { dev: state.dev, pid: state.pid, ended });
       if (process.platform !== 'win32' && state.address) {
         fs.rmSync(state.address, { force: true });
         if (path.dirname(state.address) !== path.dirname(stateFile)) fs.rmdirSync(path.dirname(state.address));

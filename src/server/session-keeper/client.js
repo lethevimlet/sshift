@@ -183,6 +183,10 @@ function connect(address) {
   });
 }
 
+async function waitForEnd(pid) {
+  for (const end = Date.now() + 5000; isAlive(pid) && Date.now() < end;) await wait(50);
+}
+
 // Ends a keeper, also one of another version, and waits until it is gone.
 async function stopKeeper({ address, token, pid }) {
   let socket;
@@ -193,7 +197,7 @@ async function stopKeeper({ address, token, pid }) {
   }
   // It answers on its address, so this PID is really the keeper.
   send(socket, { t: 'stop', token });
-  for (const end = Date.now() + 5000; isAlive(pid) && Date.now() < end;) await wait(50);
+  await waitForEnd(pid);
   socket.destroy();
   if (isAlive(pid)) try { process.kill(pid, 'SIGKILL'); } catch (_) { /* just ended */ }
 }
@@ -367,6 +371,8 @@ async function stopKeepers({ dataDir, dev, serverPid = null }) {
     if (state.address) {
       await stopKeeper(state);
       stopped++;
+    } else if (state.pid) {
+      await waitForEnd(state.pid); // it had no sessions left and is ending by itself
     }
     fs.rmSync(file, { force: true });
   }
